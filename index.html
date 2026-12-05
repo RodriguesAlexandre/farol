@@ -53,7 +53,9 @@ button,a,.row>button{touch-action:manipulation}
 <body>
 <style>
 .app{max-width:760px;margin:0 auto;min-height:100dvh;background:var(--bg);display:flex;flex-direction:column;position:relative}
-.top{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--line);padding:max(env(safe-area-inset-top),10px) 16px 10px;display:grid;grid-template-columns:56px 1fr 56px;align-items:center}
+.top{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--line);padding:max(env(safe-area-inset-top),10px) 16px 10px;display:grid;grid-template-columns:96px 1fr 96px;align-items:center}
+.top .tr{display:flex;align-items:center;justify-content:flex-end;gap:2px}.thb{width:40px;height:40px;color:var(--muted)}.thb svg{width:24px;height:24px}
+.alert.pre{background:var(--bg2);color:var(--ink)}
 .ib{width:48px;height:48px;border:0;background:none;border-radius:12px;display:grid;place-items:center;padding:0;color:inherit;text-decoration:none}
 .cal{width:34px;height:36px;border-radius:6px;background:#e3e5e9;color:#1f1f22;position:relative;display:grid;place-items:end center;padding-bottom:3px;font-size:16px;font-weight:700}
 .cal::before{content:"";position:absolute;inset:0 0 auto;height:8px;background:var(--acc);border-radius:6px 6px 0 0}
@@ -158,7 +160,7 @@ code{font-size:13px;background:var(--bg2);padding:1px 4px;border-radius:4px}
       <h1 id="monTitle" aria-live="polite">—</h1>
       <button class="ib" id="nextM" aria-label="Próximo mês">›</button>
     </div>
-    <button class="ib" id="hzBtn" aria-label="Horizonte de saldos"><span class="hz" id="hzIcon"></span></button>
+    <div class="tr"><button class="ib thb" id="thBtn" data-act="themeFlip" aria-label="Trocar tema"></button><button class="ib" id="hzBtn" aria-label="Horizonte de saldos"><span class="hz" id="hzIcon"></span></button></div>
   </header>
   <div id="banners"></div>
   <main id="view"><p class="empty">Carregando…</p></main>
@@ -1303,9 +1305,11 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       await call(`${API}/${id}/values:batchClear`, { method: 'POST', body: JSON.stringify({ ranges: Object.keys(TABS) }) });
       await call(`${API}/${id}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data: Object.entries(data).map(([k, v]) => ({ range: k + '!A1', values: v })) }) });
     }
-    async function email() { try { const r = await call('https://www.googleapis.com/oauth2/v3/userinfo'); return r.email || ''; } catch (e) { return ''; } }
+    let given = '';
+    async function email() { try { const r = await call('https://www.googleapis.com/oauth2/v3/userinfo'); given = r.given_name || ''; return r.email || ''; } catch (e) { return ''; } }
+    const givenName = () => given;
     function signOut() { if (token && window.google && google.accounts) google.accounts.oauth2.revoke(token, () => {}); token = null; keep(); }
-    return { auth, prime, hasToken, findOrCreate, read, readCasa, write, signOut, email, upload, fetchFile };
+    return { auth, prime, hasToken, givenName, findOrCreate, read, readCasa, write, signOut, email, upload, fetchFile };
   }
   root.Sync = { TABS, toSheets, fromSheets, Client };
 })(typeof module !== 'undefined' ? module.exports : window);
@@ -1421,7 +1425,8 @@ function vSaldos() {
   const by = {}; tl.days.forEach(d => by[d.date] = d);
   const nd = C.dim(+mk.slice(0, 4), +mk.slice(5, 7)), tO = C.ord(t);
   const colName = ({ card: 'cartão', econ: 'economias' }[ui.col]) || (COLS.find(c => c[0] === ui.col) || COLS[2])[1];
-  let h = reminderBanner() + alertBanners() + casaBanner() + `<div class="gridh"><div>dia</div><div><button class="selb" data-act="colSheet" aria-label="Mostrar: ${colName}. Trocar">${colBadge(ui.col)}${colName}</button></div><div class="sh">${eyeBtn()}saldos</div></div>`;
+  const pre = C.ord(C.monthEnd(mk)) < C.ord(S.settings.startDate), partial = !pre && C.ord(C.monthStart(mk)) < C.ord(S.settings.startDate);
+  let h = (pre ? `<div class="alert pre"><button class="grow" data-act="goStart"><b>Seu controle começa em ${dmy(S.settings.startDate)}</b><span>${mkLabel(mk)} é antes disso, por isso fica em branco. Toque para voltar a ${mkLabel(C.monthKey(today()))}.</span></button></div>` : '') + reminderBanner() + alertBanners() + casaBanner() + `<div class="gridh"><div>dia</div><div><button class="selb" data-act="colSheet" aria-label="Mostrar: ${colName}. Trocar">${colBadge(ui.col)}${colName}</button></div><div class="sh">${eyeBtn()}saldos</div></div>`;
   for (let d = 1; d <= nd; d++) {
     const ds = `${mk}-${C.pad(d)}`, r = by[ds], o = C.ord(ds);
     const dcls = (o === tO ? ' today' : isWeekend(ds) ? ' wk' : '') + (S.checked[ds] ? ' ok' : '');
@@ -1927,7 +1932,7 @@ const obTotal = () => OB.vals.reduce((a, b) => a + b, 0);
 const obMoney = c => 'R$ ' + (c / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const kp = () => `<div class="kp" role="group" aria-label="Teclado numérico">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-key="${n}">${n}</button>`).join('')}<span></span><button data-key="0">0</button><button class="x" data-key="del" aria-label="Apagar">⌫</button></div>`;
 function obRender() {
-  const el = $('#ob'); el.hidden = false; el.classList.toggle('green', OB.step === 7); document.body.style.overflow = 'hidden';
+  const el = $('#ob'); el.hidden = false; el.classList.toggle('green', OB.step === 7 || OB.step === 8); document.body.style.overflow = 'hidden';
   const s = OB.step;
   const backBtn = `<button data-ob="back" aria-label="Voltar">←</button>`;
   let body = '', foot = '', keys = false;
@@ -1944,14 +1949,17 @@ function obRender() {
     foot = `<button data-ob="next">${OB.mode === 'forecast' ? 'salvar previsão' : 'continuar'}</button>`;
   } else if (s === 7) {
     body = `<div class="tb">${backBtn}</div><h2>e aí, quanto tem na conta agora?</h2><label class="sr" for="obIn">saldo</label><div class="money${OB.bal ? '' : ' ph'}" id="obMoney">${obMoney(OB.bal)}</div><input id="obIn" class="sr" inputmode="numeric" autocomplete="off" aria-label="Saldo em conta agora"><p style="color:rgb(0 0 0/.6)">some o que está nas contas correntes, sem investimentos. se o saldo estiver negativo, deixe zerado e depois lance a dívida como saída.</p>`;
+    foot = `<button data-ob="toRes">continuar</button>`; keys = true;
+  } else if (s === 8) {
+    body = `<div class="tb"><button data-ob="back" aria-label="Voltar">←</button></div><h2>e de reserva de emergência, quanto você já tem guardado?</h2><label class="sr" for="obIn">reserva</label><div class="money${OB.res ? '' : ' ph'}" id="obMoney">${obMoney(OB.res || 0)}</div><input id="obIn" class="sr" inputmode="numeric" autocomplete="off" aria-label="Reserva de emergência"><p style="color:rgb(0 0 0/.6)">o dinheiro que fica parado para imprevistos (ex.: conta que rende 100% do CDI). ele não entra no saldo do dia a dia — vira a economia “Reserva de emergência” e aparece em patrimônio. se não tiver, deixe zero.</p>`;
     foot = `<button data-ob="finish">finalizar</button>`; keys = true;
   }
   el.innerHTML = `<div class="w ${OB.dir === -1 ? 'a-l' : OB.dir === 1 ? 'a-r' : ''}">${body}</div><div class="foot">${foot}</div>${keys ? kp() : ''}`; OB.dir = 0;
   const inp = $('#obIn'); if (inp) setTimeout(() => inp.focus({ preventScroll: true }), 30);
 }
 function obKey(k) {
-  const s = OB.step; if (!((s >= 1 && s <= 5) || s === 7)) return;
-  const get = () => s === 7 ? OB.bal : OB.vals[s - 1], set = v => { if (s === 7) OB.bal = v; else OB.vals[s - 1] = v; };
+  const s = OB.step; if (!((s >= 1 && s <= 5) || s === 7 || s === 8)) return;
+  const get = () => s === 7 ? OB.bal : s === 8 ? (OB.res || 0) : OB.vals[s - 1], set = v => { if (s === 7) OB.bal = v; else if (s === 8) OB.res = v; else OB.vals[s - 1] = v; };
   let v = get();
   if (k === 'del') v = Math.floor(v / 10); else if (/^\d$/.test(k) && v < 1e11) v = v * 10 + +k;
   set(v); const m = $('#obMoney'); m.textContent = obMoney(v); m.classList.toggle('ph', !v); haptic(5);
@@ -1960,7 +1968,7 @@ function obAction(a) {
   if (a === 'google') return signIn();
   if (a === 'start') { OB.calc = true; OB.step = 1; OB.dir = 1; return obRender(); }
   if (a === 'skip') { OB.calc = false; OB.step = 7; OB.dir = 1; return obRender(); }
-  if (a === 'back') { OB.dir = -1; OB.step = OB.step === 7 && !OB.calc ? 0 : OB.step === 1 && OB.mode === 'forecast' ? (obClose(), -1) : OB.step - 1; if (OB.step >= 0) obRender(); return; }
+  if (a === 'back') { OB.dir = -1; OB.step = OB.step === 8 ? 7 : OB.step === 7 && !OB.calc ? 0 : OB.step === 1 && OB.mode === 'forecast' ? (obClose(), -1) : OB.step - 1; if (OB.step >= 0) obRender(); return; }
   if (a === 'next') {
     if (OB.step === 6) {
       S.fa = Object.fromEntries(QS.map(([k], i) => [k, OB.vals[i]]));
@@ -1969,10 +1977,12 @@ function obAction(a) {
     }
     OB.step++; OB.dir = 1; return obRender();
   }
+  if (a === 'toRes') { OB.step = 8; OB.dir = 1; return obRender(); }
   if (a === 'finish') {
     const t = today();
     S.settings.startDate = C.monthStart(C.monthKey(t)); S.settings.startBalance = 0; S.settings.demo = false;
     if (OB.bal > 0) S.txs.push({ id: C.uid(), kind: 'in', desc: 'saldo inicial', cents: OB.bal, date: t, tagIds: [], cardId: null, fundId: null, rec: { type: 'once' }, ex: {}, createdAt: Date.now() });
+    if (OB.res > 0) { const ex = S.funds.find(f => f.reserve) || S.funds.find(f => /reserva/i.test(f.name)); if (ex) { ex.reserve = true; ex.initialCents = OB.res; } else S.funds.push({ id: C.uid(), name: 'Reserva de emergência', initialCents: OB.res, goalCents: 0, reserve: true }); }
     S.onboarded = true; S.settings.billsSince = S.settings.billsSince || t; ui.mk = C.monthKey(t); obClose(); location.hash = '#saldos'; commit();
     if (!S.tourDone) tourOpen();
   }
@@ -2097,6 +2107,7 @@ async function signIn() {
     await client().auth(true);
     const f = await client().findOrCreate(sheetTitle());
     SY.sheetId = f.id; SY.email = await client().email(); SY.error = ''; syncSave();
+    if (!(S.profile && S.profile.name) && client().givenName()) { S.profile = S.profile || {}; S.profile.name = client().givenName(); save(); }
     syncing = false;
     const r = await pull();
     if (OB) { obClose(); if (!S.onboarded) obOpen('first'); }
@@ -2108,7 +2119,7 @@ async function signIn() {
 function syncNow() {
   const c = client(), p = c.hasToken() ? Promise.resolve() : c.auth(true, SY.email);
   syncing = true; refreshSync();
-  return p.then(() => { SY.needLogin = false; SY.error = ''; syncing = false; return pull(); })
+  return p.then(async () => { SY.needLogin = false; SY.error = ''; syncing = false; if (!(S.profile && S.profile.name)) { await c.email(); if (c.givenName()) { S.profile = S.profile || {}; S.profile.name = c.givenName(); markDirty(); save(); } } return pull(); })
     .then(r => { syncSave(); toast(r === 'baixados' ? 'Dados atualizados da planilha.' : r === 'conflito' ? 'Escolha quais dados manter.' : 'Sincronizado.'); })
     .catch(e => { syncing = false; if (/popup|reconectar|cancel/i.test(e.message)) { SY.needLogin = true; SY.error = ''; toast('O Google não abriu a janela de login. Toque de novo em “sincronizar agora”.'); } else { SY.error = e.message; toast('Não foi possível sincronizar: ' + e.message); } syncSave(); })
     .finally(() => refreshSync());
@@ -3327,11 +3338,11 @@ function vMenu2() {
   const E = C.emergency(S, today()), N = C.netWorth(S, today());
   const LB = C.budgetStatus(S, C.monthKey(today()), today()), lw = LB.filter(b => b.level !== 'ok').length;
   const tiles = [['#rapido', 'lançar rápido', '“uber 23”'], ['#graficos', 'gráficos', 'projeções'], ['#limites', 'limites', LB.length ? (lw ? lw + ' no alerta' : 'tudo dentro') : 'definir'], ['#patrimonio', 'patrimônio', mfmt(N.investimentos + N.economias)]];
-  return `<div class="prof"><h2>${esc((S.profile && S.profile.name) || 'você')}</h2><p>${esc(SY.email || 'controle financeiro pessoal')}</p><button class="chipb" data-act="${SY.needLogin ? 'syncNow' : 'account'}" id="syncChip" style="border:0">${(SY.sheetId && !SY.pending && !SY.error && !SY.needLogin ? '✓ ' : '') + syncStatus()}</button>${themeBtn()}</div>
+  return `<div class="prof"><h2>${esc((S.profile && S.profile.name) || 'você')}</h2><p>${esc(SY.email || 'controle financeiro pessoal')}</p><button class="chipb" data-act="${SY.needLogin ? 'syncNow' : 'account'}" id="syncChip" style="border:0">${(SY.sheetId && !SY.pending && !SY.error && !SY.needLogin ? '✓ ' : '') + syncStatus()}</button></div>
   <div class="tiles">${tiles.map(([k, t, s]) => `<a href="${k}" class="tile"><span class="mi">${menuIcon(k)}</span><b>${t}</b><small>${esc(s)}</small></a>`).join('')}</div>
   ${E.covered != null ? `<a class="resbar" href="#patrimonio"><span>reserva de emergência</span><div class="gbar res"><i style="width:${Math.min(100, E.covered / E.months * 100)}%"></i></div><small>${E.covered.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} de ${E.months} meses</small></a>` : ''}
   ${G.map(([g, it]) => `<div class="sec">${g}</div><ul class="list">${it.map(row).join('')}</ul>`).join('')}
-  <p class="ver">Farol · versão 3.5.1 · uso pessoal</p>`;
+  <p class="ver">Farol · versão 3.5.2 · uso pessoal</p>`;
 }
 VIEWS.menu = vMenu2;
 
@@ -3437,9 +3448,12 @@ const _alertBanners0 = alertBanners;
 alertBanners = function () { return closingBanner() + _alertBanners0() + limitBanner(); };
 
 /* ---------- tema: troca rápida ---------- */
-ACTS.themeFlip = () => { S.settings.theme = wantTheme() === 'dark' ? 'light' : 'dark'; applyTheme(); commit(); };
+ACTS.themeFlip = () => { S.settings.theme = wantTheme() === 'dark' ? 'light' : 'dark'; applyTheme(); themeIcon(); commit(); };
+function themeIcon() { const b = $('#thBtn'); if (!b) return; const d = wantTheme() === 'dark'; b.setAttribute('aria-label', d ? 'Usar tema claro' : 'Usar tema escuro'); b.innerHTML = d ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>'; }
+themeIcon();
 function themeBtn() { const d = wantTheme() === 'dark'; return `<button class="chipb thm" data-act="themeFlip" aria-label="${d ? 'Usar tema claro' : 'Usar tema escuro'}">${d ? '☀︎ tema claro' : '☾ tema escuro'}</button>`; }
 
+ACTS.goStart = () => { ui.mk = C.monthKey(today()); render('right'); };
 Object.assign(VIEWS, { rapido: vRapido, limites: vLimites, fechamento: vFechamento });
 
 // Telas registradas acima: redesenha se o app abriu direto numa delas (ex.: link #graficos).
