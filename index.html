@@ -366,6 +366,11 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     const economias = aportes - resgates;
     const performance = entradas - saidas - diarios - economias - cartoes - previsao;
     const custoDeVida = saidas + diarios + cartoes + previsao;
+    // Custo fixo: saídas e gastos com cartão que se repetem (repetição) ou são parcelas, como caem neste mês.
+    const fixas = occ.filter(o => (o.kind === 'out' || o.kind === 'card') && (o.recType === 'repeat' || o.recType === 'inst'));
+    const fixoRecorrente = fixas.filter(o => o.recType === 'repeat').reduce((a, o) => a + o.cents, 0);
+    const fixoParcelas = fixas.filter(o => o.recType === 'inst').reduce((a, o) => a + o.cents, 0);
+    const custoFixo = fixoRecorrente + fixoParcelas, custoVariavel = custoDeVida - custoFixo;
     const nDays = dim(+mk.slice(0, 4), +mk.slice(5, 7));
     const tO = ord(today), sO = ord(startM);
     const diasAteHoje = tO < sO ? 0 : Math.min(nDays, tO - sO + 1);
@@ -382,6 +387,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     return {
       mk, entradas, saidas, diarios, cartoes, aportes, resgates, economias, ajustes, previsao,
       performance, custoDeVida, economizadoPct: pct, ideal,
+      custoFixo, fixoRecorrente, fixoParcelas, custoVariavel, fixas, custoFixoPct: entradas > 0 ? custoFixo / entradas * 100 : null,
       performanceLabel: performance < 0 ? 'faltou dinheiro' : 'sobrou dinheiro',
       economizadoLabel: !pct ? 'nada guardado' : (pct >= ideal ? 'dentro do ideal' : 'abaixo do ideal'),
       custoLabel: custoDeVida > entradas ? 'acima da renda' : 'dentro da renda',
@@ -400,11 +406,11 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       const mk = `${year}-${pad(m)}`;
       if (ord(monthEnd(mk)) < ord(state.settings.startDate)) { meses.push({ mk, empty: true }); continue; }
       const t = monthTotals(state, mk, today);
-      meses.push({ mk, performance: t.performance, performanceSemPrevisao: t.performanceSemPrevisao, custoDeVida: t.custoDeVida, custoSemPrevisao: t.custoSemPrevisao, entradas: t.entradas, economias: t.economias, economizadoPct: t.economizadoPct, diarios: t.diarios, nDays: t.nDays, diarioMedio: t.diarioMedio });
+      meses.push({ mk, performance: t.performance, performanceSemPrevisao: t.performanceSemPrevisao, custoDeVida: t.custoDeVida, custoSemPrevisao: t.custoSemPrevisao, entradas: t.entradas, economias: t.economias, economizadoPct: t.economizadoPct, diarios: t.diarios, nDays: t.nDays, diarioMedio: t.diarioMedio, custoFixo: t.custoFixo, custoVariavel: t.custoVariavel, custoFixoPct: t.custoFixoPct });
     }
     const v = meses.filter(x => !x.empty), S = k => v.reduce((a, x) => a + x[k], 0);
     const ent = S('entradas'), eco = S('economias');
-    return { year, meses, performance: S('performance'), custoDeVida: S('custoDeVida'), custoSemPrevisao: S('custoSemPrevisao'), entradas: ent, economias: eco,
+    return { year, meses, custoFixo: S('custoFixo'), custoVariavel: S('custoVariavel'), custoFixoPct: ent > 0 ? S('custoFixo') / ent * 100 : null, performance: S('performance'), custoDeVida: S('custoDeVida'), custoSemPrevisao: S('custoSemPrevisao'), entradas: ent, economias: eco,
       economizadoPct: ent > 0 ? eco / ent * 100 : null, diarioMedio: v.length ? Math.round(v.reduce((a, x) => a + x.diarioMedio, 0) / v.length) : 0 };
   }
 
@@ -806,6 +812,7 @@ function vTotais() {
     ['performance', `${badge('in')}${m}${badge('out')}${m}${badge('daily')}${m}${badge('save')}${m}${badge('card')}${m}${badge('daily', ' fc')}`, brl(T.performance), T.performanceLabel, T.performance < 0],
     ['economizado', `${badge('save')}<span class="bar">${pw ? `<i style="width:${pw}%"></i>` : ''}</span>${badge('in')}`, (pct || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + '%', T.economizadoLabel, false],
     ['custo de vida', `${badge('out')}${p}${badge('daily')}${p}${badge('card')}${p}${badge('daily', ' fc')}`, brl(T.custoDeVida), T.custoLabel, false],
+    ['custo fixo', `${badge('out')}${p}${badge('card')}<span style="font-size:15px;color:var(--muted);white-space:nowrap">&nbsp;fixos</span>`, brl(T.custoFixo), T.custoFixoPct == null ? `variável ${brl(T.custoVariavel)}` : `${T.custoFixoPct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% das entradas`, false],
     ['diário médio', `${badge('daily')}<span style="font-size:19px">/ ${T.diarioMedioDivisor}</span>`, brl(T.diarioMedio), `${badge('daily', ' fc')} <span class="num">${brl(T.previsaoDiaria)}</span>`, false]
   ];
   const mv = [['in', 'entradas', T.entradas], ['out', 'saídas', T.saidas], ['daily', 'diários', T.diarios], ['save', 'economias', T.economias], ['card', 'gastos com cartão', T.cartoes]];
@@ -823,10 +830,21 @@ function calcSheet(name) {
     'performance': ['entradas − saídas − diários − economias − cartão − previsão de diário', m => brl(m.performance), brl(Y.performance), m => m.performance < 0],
     'economizado': ['economias ÷ entradas', m => pct(m.economizadoPct), pct(Y.economizadoPct), () => false],
     'custo de vida': ['saídas + diários + cartão + previsão de diário', m => brl(m.custoDeVida), brl(Y.custoDeVida), () => false],
+    'custo fixo': ['saídas e gastos com cartão que se repetem, mais parcelas, como caem em cada mês', m => brl(m.custoFixo), brl(Y.custoFixo), () => false],
     'diário médio': ['diários ÷ dias (no mês atual, só os dias até hoje)', m => brl(m.diarioMedio), brl(Y.diarioMedio) + ' (média)', () => false]
   }[name];
   const ms = Y.meses.filter(m => !m.empty);
-  openSheet(`${name} em ${y}`, `<p class="meta">${def[0]}</p><ul class="list"><li class="li"><span class="grow"><span class="t">total do ano</span></span><span class="num t">${def[2]}</span></li>
+  let comp = '';
+  if (name === 'custo fixo') {
+    const T = C.monthTotals(S, ui.mk, today()); indexOcc(T.occ);
+    const rec = T.fixas.filter(o => o.recType === 'repeat'), par = T.fixas.filter(o => o.recType === 'inst');
+    const pctTxt = T.custoFixoPct == null ? '' : ` · ${T.custoFixoPct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% das entradas`;
+    comp = `<div class="sec">${mkLabel(ui.mk)}</div><ul class="list"><li class="li"><span class="grow"><span class="t">custo fixo do mês</span><span class="sub">${pctTxt.slice(3) || 'sem entradas no mês'}</span></span><span class="num t">${brl(T.custoFixo)}</span></li>
+    <li class="li"><span class="grow"><span class="t">custo variável</span><span class="sub">custo de vida − custo fixo</span></span><span class="num">${brl(T.custoVariavel)}</span></li></ul>
+    <div class="sec">que se repetem · <span class="num">${brl(T.fixoRecorrente)}</span></div><ul class="list">${rec.map(o => occRow(o)).join('') || '<li class="empty">Nada que se repete neste mês.</li>'}</ul>
+    <div class="sec">parcelas · <span class="num">${brl(T.fixoParcelas)}</span></div><ul class="list">${par.map(o => occRow(o)).join('') || '<li class="empty">Nenhuma parcela neste mês.</li>'}</ul><div class="sec">mês a mês</div>`;
+  }
+  openSheet(`${name} em ${y}`, `${comp}<p class="meta">${def[0]}</p><ul class="list"><li class="li"><span class="grow"><span class="t">total do ano</span></span><span class="num t">${def[2]}</span></li>
   ${ms.map(m => `<li><button class="li" data-gomkt="${m.mk}"><span class="grow"><span class="t" style="font-weight:600">${MESL[+m.mk.slice(5, 7) - 1]}</span></span><span class="num ${def[3](m) ? 'neg' : ''}">${def[1](m)}</span></button></li>`).join('') || '<li class="empty">Nenhum mês deste ano está dentro do controle.</li>'}</ul>
   <p class="note">Meses futuros já incluem a previsão de diário de todos os dias. Toque num mês para abri-lo.</p>`);
 }
