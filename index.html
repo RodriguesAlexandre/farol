@@ -79,6 +79,9 @@ body.priv .num,body.priv .row>.s,body.priv .hzr .v,body.priv .row .c .v{filter:b
 .pill.sm{min-height:34px;padding:4px 12px;font-size:14px}.rb{display:flex;gap:6px;margin-top:4px}
 .dlt{font-weight:700;font-size:14px;color:var(--muted)}.dlt.up{color:var(--in)}.dlt.down{color:var(--out)}
 .cmp .li{gap:10px}.cmp .li>span:not(.grow){width:86px;text-align:right;flex:none}.cmp .hd{font-size:13px;color:var(--muted);padding-block:8px}
+.chip{display:inline-block;font-size:12px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--bg2);color:var(--muted);margin-left:4px;vertical-align:1px}.chip.ok{background:#d3f9d8;color:#2b8a3e}.chip.warn{background:#fff1d6;color:#a35f00}
+:root[data-theme=dark] .chip.ok{background:#1f3b26;color:#8ce99a}:root[data-theme=dark] .chip.warn{background:#43330f;color:#ffd43b}
+.li.col{flex-direction:column;align-items:stretch;gap:8px}.li.col .pill{text-align:left}
 .adv{border:1px solid var(--line);border-radius:14px;padding:4px 12px}.adv summary{list-style:none;cursor:pointer;display:grid;gap:2px;padding:10px 22px 10px 0;position:relative}.adv summary::-webkit-details-marker{display:none}
 .adv summary::after{content:'⌄';position:absolute;right:2px;top:8px;font-size:20px;color:var(--muted);transition:transform .2s}.adv[open] summary::after{transform:rotate(180deg)}
 .adv summary .t{color:var(--ink);font-size:16px}.adv summary .sub{font-weight:400}
@@ -377,6 +380,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       const r = { date: d, in: 0, out: 0, daily: 0, card: 0, save: 0, withdraw: 0, adjust: 0, transfer: 0, forecast: 0, items: list };
       for (const x of list) { if (ign(x, 'saldos')) { x.ignSaldo = true; continue; } r[x.kind] += x.cents; }
       if (o > tO && s.useForecast) r.forecast = s.dailyForecast || 0;
+      if (o > tO && s.extraForecast > 0) r.forecast += s.extraForecast;
       r.dailyShown = r.daily + r.forecast;
       r.econ = r.save - r.withdraw; r.all = r.in + r.withdraw + r.adjust - r.out - r.daily - r.card - r.save;
       bal += r.in + r.withdraw + r.adjust - r.out - r.daily - r.card - r.forecast - r.save;
@@ -779,6 +783,67 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     return Object.values(by).sort((a, b) => b.gastos - a.gastos);
   }
 
+  /* ---------- ponte AleYas (gastos da casa) ---------- */
+  const CASA_MAPA = { 'Supermercado': 'Mercado', 'Sacolão': 'Mercado', 'Açougue': 'Mercado', 'Outros': 'Mercado', 'iFood/delivery': 'Alimentação fora', 'Restaurante': 'Alimentação fora', 'Padaria': 'Alimentação fora', 'Farmácia': 'Saúde', 'Outros fora': 'Outros' };
+  const casaCfgOf = state => ({ pctMercado: 100, pctFora: 100, mapa: {}, links: {}, ...(state.casaCfg || {}) });
+  // Linhas da aba Casa_AleYas (ou da resposta do contrato) -> itens com centavos e dia local.
+  function casaItems(rows, state) {
+    const cfg = casaCfgOf(state);
+    return (rows || []).filter(r => r && r.id).map(r => {
+      const tipo = r.origem === 'fora' ? 'fora' : 'mercado', cents = Math.round(Number(r.valor || 0) * 100);
+      let por = r.porCategoria; if (typeof por === 'string') { try { por = JSON.parse(por || '[]'); } catch (e) { por = []; } }
+      let dia = r.dia && /^\d{4}-\d{2}-\d{2}$/.test(r.dia) ? r.dia : null;
+      if (!dia) { const d = new Date(r.data); dia = isNaN(d) ? String(r.data || '').slice(0, 10) : new Date(d.getTime() - 3 * 36e5).toISOString().slice(0, 10); }
+      const pct = tipo === 'fora' ? cfg.pctFora : cfg.pctMercado, link = cfg.links[r.id] || null;
+      return { id: String(r.id), dia, cents, mine: Math.round(cents * (pct == null ? 100 : pct) / 100), tipo, lugar: String(r.lugar || ''), desc: String(r.descricao || ''), pagamento: r.pagamento || null, por: r.por || null, itens: Number(r.itens || 0),
+        porCategoria: (por || []).map(c => ({ cat: String(c.cat), cents: Math.round(Number(c.valor || 0) * 100) })), cat: cfg.mapa[r.lugar] || CASA_MAPA[r.lugar] || 'Casa', status: link ? link.status : 'pendente', link };
+    }).sort((a, b) => a.dia < b.dia ? 1 : a.dia > b.dia ? -1 : 0);
+  }
+  const words = s => fold(s).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !['ltda', 'com', 'exemplo', 'compra', 'pagamento'].includes(w));
+  function descSim(a, b) { const A = new Set(words(a)), B = words(b); if (!A.size || !B.length) return 0; return B.filter(w => A.has(w) || [...A].some(x => x.startsWith(w) || w.startsWith(x))).length / Math.min(A.size, B.length); }
+  // Conciliação: mesmo valor (±R$ 0,05), compra entre −1 e +3 dias da data do AleYas, descrição parecida.
+  // auto = um único candidato e descrição parecida; duvida = valor e data batem mas há mais de um candidato ou a descrição não bate.
+  function casaMatch(state, items) {
+    const cfg = casaCfgOf(state), used = new Set(Object.values(cfg.links).map(l => l.occKey).filter(Boolean));
+    const pend = items.filter(i => i.status === 'pendente'); if (!pend.length) return { auto: [], duvida: [] };
+    const maxD = pend.reduce((m, i) => i.dia > m ? i.dia : m, '0000'), minD = pend.reduce((m, i) => i.dia < m ? i.dia : m, '9999');
+    const occ = allOccurrences(state, addDays(maxD, 75)).filter(o => ['card', 'out', 'daily'].includes(o.kind) && !used.has(o.key) && !(o.ext && String(o.ext).startsWith('aleyas:')));
+    const auto = [], duvida = [];
+    pend.forEach(it => {
+      const cands = occ.filter(o => { const d = o.kind === 'card' ? o.ref : o.date, dd = ord(d) - ord(it.dia); return Math.abs(o.cents - it.cents) <= 5 && dd >= -1 && dd <= 3 && !used.has(o.key); })
+        .map(o => ({ o, sim: Math.max(descSim(it.desc + ' ' + it.lugar, o.desc), descSim(it.lugar, o.desc)) })).sort((a, b) => b.sim - a.sim);
+      if (!cands.length) return;
+      if (cands.length === 1 && cands[0].sim >= 0.5) { auto.push({ id: it.id, occKey: cands[0].o.key, txId: cands[0].o.txId }); used.add(cands[0].o.key); }
+      else duvida.push({ id: it.id, cands: cands.slice(0, 3).map(c => ({ occKey: c.o.key, txId: c.o.txId, desc: c.o.desc, date: c.o.kind === 'card' ? c.o.ref : c.o.date, cents: c.o.cents, kind: c.o.kind, sim: c.sim })) });
+    });
+    return { auto, duvida };
+  }
+  // Resumo do mês da casa: total, minha parte, comparativo, top categorias, orçamento.
+  function casaMonth(items, mk, orc) {
+    const inM = m => items.filter(i => i.dia.slice(0, 7) === m && i.status !== 'ignorado');
+    const sum = (l, k) => l.reduce((a, i) => a + i[k], 0);
+    const cur = inM(mk), prev = inM(addMonthKey(mk, -1));
+    const cats = {}; cur.forEach(i => (i.porCategoria.length ? i.porCategoria : [{ cat: i.lugar || 'Outros', cents: i.cents }]).forEach(c => cats[c.cat] = (cats[c.cat] || 0) + c.cents));
+    const mercado = sum(cur.filter(i => i.tipo === 'mercado'), 'cents'), fora = sum(cur.filter(i => i.tipo === 'fora'), 'cents');
+    const total = sum(cur, 'cents'), pTotal = sum(prev, 'cents');
+    const budget = orc && orc.mercadoMensal ? Math.round(orc.mercadoMensal * 100) : 0;
+    const catOver = Object.entries((orc && orc.porCategoria) || {}).map(([c, v]) => ({ cat: c, limit: Math.round(Number(v) * 100), spent: cats[c] || 0 })).filter(x => x.limit > 0 && x.spent > x.limit);
+    return { total, mine: sum(cur, 'mine'), mercado, fora, prevTotal: pTotal, dPrev: pTotal ? (total - pTotal) / pTotal * 100 : null, n: cur.length,
+      top: Object.entries(cats).map(([cat, c]) => ({ cat, cents: c })).sort((a, b) => b.cents - a.cents).slice(0, 4),
+      budget, budgetPct: budget ? mercado / budget * 100 : null, overBudget: budget > 0 && mercado > budget, catOver, pend: cur.filter(i => i.status === 'pendente').length };
+  }
+  // Média semanal de mercado (minha parte) nas últimas 8 semanas completas — base para a previsão no saldo futuro.
+  function casaWeekly(items, today) {
+    const from = addDays(today, -56), m = items.filter(i => i.tipo === 'mercado' && i.status !== 'ignorado' && ord(i.dia) > ord(from) && ord(i.dia) <= ord(today));
+    if (!m.length) return null;
+    const first = m.reduce((x, i) => i.dia < x ? i.dia : x, today), weeks = Math.max(1, Math.min(8, Math.ceil((ord(today) - ord(first) + 1) / 7)));
+    return { weekly: Math.round(m.reduce((a, i) => a + i.mine, 0) / weeks), weeks };
+  }
+  // Converte uma resposta do contrato `financas` nas linhas da aba (usado para os dados de exemplo).
+  function casaRowsFromResponse(resp) {
+    return (resp.lancamentos || []).filter(l => !(resp.removidos || []).includes(l.id)).map(l => ({ id: l.id, data: l.data, dia: l.dia || '', valor: l.valor, descricao: l.descricao, lugar: l.lugar, porCategoria: JSON.stringify(l.porCategoria || []), pagamento: l.pagamento || '', origem: l.origem, por: l.por || '', itens: l.itens || 0 }));
+  }
+
   const brl = c => (c < 0 ? '−' : '') + 'R$ ' + (Math.abs(c) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   // Converte "1.234,56", "1234.56" ou "1234" em centavos.
   function parseMoney(str) {
@@ -791,7 +856,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     return neg ? -c : c;
   }
 
-  root.Core = { pad, parse, fmt, dim, ord, fromOrd, addDays, addMonths, monthKey, monthStart, monthEnd, addMonthKey, monthsBetween, todaySP, splitInstallments, cardDueDate, cardClosingDate, occurrences, allOccurrences, timeline, monthTotals, yearTotals, dailyRoom, refDate, tagsOf, horizon, fundBalances, cardInvoice, simulate, editOccurrence, deleteOccurrence, anticipate, validateState, toCSV, negativeAhead, ruleTags, bills, fundPlan, emergency, compareMonths, yearByTag, accountBalances, budgetStatus, splitBalances, netWorth, assetValueAt, parseOFX, parseCSV, markDuplicates, csvMoney, csvDate, balanceTone, brl, parseMoney, uid, SIGN, KIND_PT };
+  root.Core = { pad, parse, fmt, dim, ord, fromOrd, addDays, addMonths, monthKey, monthStart, monthEnd, addMonthKey, monthsBetween, todaySP, splitInstallments, cardDueDate, cardClosingDate, occurrences, allOccurrences, timeline, monthTotals, yearTotals, dailyRoom, refDate, tagsOf, horizon, fundBalances, cardInvoice, simulate, editOccurrence, deleteOccurrence, anticipate, validateState, toCSV, casaItems, casaMatch, casaMonth, casaWeekly, casaRowsFromResponse, CASA_MAPA, negativeAhead, ruleTags, bills, fundPlan, emergency, compareMonths, yearByTag, accountBalances, budgetStatus, splitBalances, netWorth, assetValueAt, parseOFX, parseCSV, markDuplicates, csvMoney, csvDate, balanceTone, brl, parseMoney, uid, SIGN, KIND_PT };
 })(typeof module !== 'undefined' ? module.exports : window);
 
 /* Sincronização com Google Sheets.
@@ -838,7 +903,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     out.config = [TABS.config,
       ['inicio_controle', st.startDate], ['saldo_inicial', reais(st.startBalance)], ['previsao_diario', reais(st.dailyForecast || 0)],
       ['usar_previsao', st.useForecast ? 'sim' : 'não'], ['economizado_ideal_pct', st.savingsIdealPct], ['tema', st.theme || 'light'],
-      ['lembrete', JSON.stringify(st.reminder || null)], ['regras_tags', JSON.stringify(S.rules || [])], ['meses_reserva', st.reserveMonths || 6], ['contas_desde', st.billsSince || ''], ['nome', (S.profile && S.profile.name) || ''], ['respostas_previsao', JSON.stringify(S.fa || null)],
+      ['lembrete', JSON.stringify(st.reminder || null)], ['regras_tags', JSON.stringify(S.rules || [])], ['casa_aleyas', JSON.stringify(S.casaCfg || {})], ['previsao_extra_mercado', reais(st.extraForecast || 0)], ['meses_reserva', st.reserveMonths || 6], ['contas_desde', st.billsSince || ''], ['nome', (S.profile && S.profile.name) || ''], ['respostas_previsao', JSON.stringify(S.fa || null)],
       ['cadastro_feito', S.onboarded ? 'sim' : 'não'], ['tour_visto', S.tourDone ? 'sim' : 'não'], ['diagnostico', JSON.stringify(S.diagnosis || null)],
       ['meta_patrimonio', reais(st.netWorthGoal || 0)], ['backup_semanal', st.autoBackup === false ? 'não' : 'sim'],
       ['atualizado_em', S.updatedAt || ''], ['versao_dados', 2]];
@@ -851,8 +916,9 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     const json = v => { try { return v === '' || v == null ? null : JSON.parse(v); } catch (e) { return null; } };
     const S = {
       v: 2, themeV2: true,
-      settings: { startDate: String(cfg.inicio_controle || ''), startBalance: cents(cfg.saldo_inicial || 0), dailyForecast: cents(cfg.previsao_diario || 0), useForecast: cfg.usar_previsao !== 'não', savingsIdealPct: Number(cfg.economizado_ideal_pct) || 10, theme: cfg.tema || 'light', reminder: json(cfg.lembrete), demo: false, netWorthGoal: cents(cfg.meta_patrimonio || 0), autoBackup: cfg.backup_semanal !== 'não', reserveMonths: Number(cfg.meses_reserva) || 6, ...(cfg.contas_desde ? { billsSince: String(cfg.contas_desde) } : {}) },
+      settings: { startDate: String(cfg.inicio_controle || ''), startBalance: cents(cfg.saldo_inicial || 0), dailyForecast: cents(cfg.previsao_diario || 0), useForecast: cfg.usar_previsao !== 'não', savingsIdealPct: Number(cfg.economizado_ideal_pct) || 10, theme: cfg.tema || 'light', reminder: json(cfg.lembrete), demo: false, netWorthGoal: cents(cfg.meta_patrimonio || 0), autoBackup: cfg.backup_semanal !== 'não', reserveMonths: Number(cfg.meses_reserva) || 6, ...(cents(cfg.previsao_extra_mercado || 0) ? { extraForecast: cents(cfg.previsao_extra_mercado) } : {}), ...(cfg.contas_desde ? { billsSince: String(cfg.contas_desde) } : {}) },
       rules: json(cfg.regras_tags) || [],
+      ...(cfg.casa_aleyas && cfg.casa_aleyas !== '{}' ? { casaCfg: json(cfg.casa_aleyas) || {} } : {}),
       profile: { name: String(cfg.nome || '') }, fa: json(cfg.respostas_previsao), onboarded: cfg.cadastro_feito === 'sim', tourDone: cfg.tour_visto === 'sim', diagnosis: json(cfg.diagnostico),
       updatedAt: String(cfg.atualizado_em || ''),
       tags: rows('tags').map(r => { const t = { id: String(r.id), name: String(r.nome), color: String(r.cor || '#e9ecef') }; const ig = String(r.ignorar_em || '').split(',').map(x => x.trim()).filter(Boolean); if (ig.length) t.ignore = ig; return t; }),
@@ -909,11 +975,11 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       return { id: sp.spreadsheetId, created: true };
     }
     // Planilhas criadas por versões anteriores ganham as abas novas antes de ler/gravar.
-    let tabsOk = null;
-    async function ensureTabs(id) {
-      if (tabsOk === id) return;
+    let tabsOk = null, titles = new Set();
+    async function ensureTabs(id, fresh) {
+      if (tabsOk === id && !fresh) return;
       const meta = await call(`${API}/${id}?fields=sheets.properties.title`);
-      const have = new Set((meta.sheets || []).map(x => x.properties.title));
+      const have = titles = new Set((meta.sheets || []).map(x => x.properties.title));
       const miss = Object.keys(TABS).filter(k => !have.has(k));
       if (miss.length) await call(`${API}/${id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: miss.map(k => ({ addSheet: { properties: { title: k, gridProperties: { frozenRowCount: 1 } } } })) }) });
       tabsOk = id;
@@ -945,6 +1011,16 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       const r = await call(`${API}/${id}/values:batchGet?${ranges}&valueRenderOption=UNFORMATTED_VALUE`);
       const tabs = {}; (r.valueRanges || []).forEach((v, i) => tabs[Object.keys(TABS)[i]] = v.values || []); return tabs;
     }
+    // Abas escritas pelo script companheiro (ponte AleYas). Só leitura aqui; ausentes = ponte não configurada.
+    async function readCasa(id) {
+      await ensureTabs(id, true);
+      if (!titles.has('Casa_AleYas')) return null;
+      const r = await call(`${API}/${id}/values:batchGet?ranges=Casa_AleYas&ranges=Casa_AleYas_info&valueRenderOption=UNFORMATTED_VALUE`);
+      const [c, inf] = (r.valueRanges || []).map(v => v.values || []);
+      const h = (c || [])[0] || []; const rows = (c || []).slice(1).map(x => Object.fromEntries(h.map((k, i) => [k, x[i] === undefined ? '' : x[i]])));
+      const info = Object.fromEntries((inf || []).slice(1).filter(x => x[0]).map(x => [x[0], x[1] === undefined ? '' : x[1]]));
+      return { rows, info };
+    }
     async function write(id, S) {
       await ensureTabs(id);
       const data = toSheets(S);
@@ -953,7 +1029,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     }
     async function email() { try { const r = await call('https://www.googleapis.com/oauth2/v3/userinfo'); return r.email || ''; } catch (e) { return ''; } }
     function signOut() { if (token && window.google && google.accounts) google.accounts.oauth2.revoke(token, () => {}); token = null; }
-    return { auth, findOrCreate, read, write, signOut, email, upload, fetchFile };
+    return { auth, findOrCreate, read, readCasa, write, signOut, email, upload, fetchFile };
   }
   root.Sync = { TABS, toSheets, fromSheets, Client };
 })(typeof module !== 'undefined' ? module.exports : window);
@@ -1039,7 +1115,7 @@ const signed = o => C.SIGN[o.kind] * o.cents;
 function occRow(o, opts = {}) {
   const accN = id => id ? ((S.accounts || []).find(a => a.id === id) || {}).name || 'conta' : 'principal';
   if (o.kind === 'transfer') return `<li><button class="li" data-occ="${esc(o.key)}">${badge('transfer')}<span class="grow"><span class="t">${esc(o.desc)}</span><span class="sub">${opts.noDate ? '' : dm(o.date) + ' · '}${esc(accN(o.accountId))} → ${esc(accN(o.toAccountId))}</span></span><span class="r"><span class="num">${brl(o.cents)}</span></span></button></li>`;
-  const extra = [occLabel(o), (S.accounts || []).length && o.accountId ? accN(o.accountId) : '', o.split ? `dividido com ${o.split.who} (${o.split.pct}%)` : '', o.settleWith ? `acerto de ${o.settleWith}` : '', o.estimated && o.recType === 'repeat' ? 'estimado' : '', o.paid ? 'pago ✓' : '', o.receipt ? '📎' : '', o.cardId && cardOf(o.cardId) ? cardOf(o.cardId).name + (o.ref !== o.date ? ` · compra ${dm(o.ref)}` : '') : '', o.fundId && fundOf(o.fundId) ? fundOf(o.fundId).name : '', tagNames(o.tagIds)].filter(Boolean).join(' · ');
+  const extra = [occLabel(o), (S.accounts || []).length && o.accountId ? accN(o.accountId) : '', o.split ? `dividido com ${o.split.who} (${o.split.pct}%)` : '', o.settleWith ? `acerto de ${o.settleWith}` : '', o.estimated && o.recType === 'repeat' ? 'estimado' : '', (o.ext && String(o.ext).startsWith('aleyas:')) || casaTxSet().has(o.txId) ? '🏠 casa' : '', o.paid ? 'pago ✓' : '', o.receipt ? '📎' : '', o.cardId && cardOf(o.cardId) ? cardOf(o.cardId).name + (o.ref !== o.date ? ` · compra ${dm(o.ref)}` : '') : '', o.fundId && fundOf(o.fundId) ? fundOf(o.fundId).name : '', tagNames(o.tagIds)].filter(Boolean).join(' · ');
   return `<li><button class="li" data-occ="${esc(o.key)}">${badge(o.kind)}<span class="grow"><span class="t">${esc(o.desc)}</span><span class="sub">${opts.noDate ? '' : dm(o.date) + ' · '}${esc(extra || KL[o.kind])}${o.edited ? ' · editada' : ''}</span></span><span class="r"><span class="num ${signed(o) < 0 ? '' : 'ok'}">${brl(signed(o))}</span></span></button></li>`;
 }
 let occIndex = {};
@@ -1069,7 +1145,7 @@ function vSaldos() {
   const by = {}; tl.days.forEach(d => by[d.date] = d);
   const nd = C.dim(+mk.slice(0, 4), +mk.slice(5, 7)), tO = C.ord(t);
   const colName = (COLS.find(c => c[0] === ui.col) || COLS[2])[1];
-  let h = reminderBanner() + alertBanners() + `<div class="gridh"><div>dia</div><div><button class="selb" data-act="colSheet" aria-label="Mostrar: ${colName}. Trocar">${colBadge(ui.col)}${colName}</button></div><div class="sh">${eyeBtn()}saldos</div></div>`;
+  let h = reminderBanner() + alertBanners() + casaBanner() + `<div class="gridh"><div>dia</div><div><button class="selb" data-act="colSheet" aria-label="Mostrar: ${colName}. Trocar">${colBadge(ui.col)}${colName}</button></div><div class="sh">${eyeBtn()}saldos</div></div>`;
   for (let d = 1; d <= nd; d++) {
     const ds = `${mk}-${C.pad(d)}`, r = by[ds], o = C.ord(ds);
     const dcls = (o === tO ? ' today' : isWeekend(ds) ? ' wk' : '') + (S.checked[ds] ? ' ok' : '');
@@ -1085,7 +1161,7 @@ function colSheet() {
 }
 
 /* ---------- TOTAIS ---------- */
-function vTotais() { return vTotaisBase() + compareBlock(); }
+function vTotais() { return vTotaisBase() + casaCard() + compareBlock(); }
 function vTotaisBase() {
   const t = today(), T = C.monthTotals(S, ui.mk, t); indexOcc(T.occ);
   const pct = T.economizadoPct, pw = pct == null ? 0 : Math.max(0, Math.min(100, pct / Math.max(T.ideal, 1) * 100));
@@ -1181,7 +1257,7 @@ const EXTRAS = [['#graficos', 'gráficos'], ['#patrimonio', 'patrimônio e meta'
 const vMenu = () => `<div class="prof"><h2>${esc((S.profile && S.profile.name) || 'você')}</h2><p>${esc(SY.email || 'controle financeiro pessoal')}</p><button class="chipb" data-act="account" id="syncChip" style="border:0">${(SY.sheetId && !SY.pending && !SY.error ? '✓ ' : '') + syncStatus()}</button></div>
 <ul class="list">${MENU.map(([k, i, t]) => k.startsWith('#') ? `<li><a class="li" href="${k}"><span class="mi" aria-hidden="true">${i}</span><span class="grow"><span class="t" style="font-weight:500;font-size:21px">${t}</span></span><span aria-hidden="true" style="color:var(--muted)">›</span></a></li>` : `<li><button class="li" data-act="${k}"><span class="mi" aria-hidden="true">${i}</span><span class="grow"><span class="t" style="font-weight:500;font-size:21px">${t}</span></span><span aria-hidden="true" style="color:var(--muted)">›</span></button></li>`).join('')}</ul>
 <div class="sec">extras do Farol</div><ul class="list">${EXTRAS.map(([k, t]) => `<li><a class="li" href="${k}"><span class="mi" aria-hidden="true">+</span><span class="grow"><span class="t" style="font-weight:500;font-size:19px">${t}</span></span><span aria-hidden="true" style="color:var(--muted)">›</span></a></li>`).join('')}</ul>
-<p class="ver">Farol · versão 3.1 · uso pessoal</p>`;
+<p class="ver">Farol · versão 3.2 · uso pessoal</p>`;
 const back = t => `<div class="hd"><h2 style="color:var(--ink);font-size:20px">${t}</h2><a class="ib" href="#menu" aria-label="Voltar ao menu">✕</a></div>`;
 
 // Horizonte de saldos em tela cheia: 12 meses lado a lado, valores compactos e cores de semáforo.
@@ -1727,6 +1803,7 @@ async function push() {
   finally { syncing = false; syncSave(); refreshSync(); }
 }
 async function pull(interactive) {
+  casaFetch();
   const remote = window.Sync.fromSheets(await client().read(SY.sheetId));
   const remoteEmpty = !remote.txs.length && !remote.onboarded;
   if (remoteEmpty) { SY.pending = true; S.updatedAt = S.updatedAt || new Date().toISOString(); await push(); return 'enviados'; }
@@ -2007,7 +2084,7 @@ document.addEventListener('pointerup', ev => {
 });
 document.addEventListener('pointercancel', () => { lpCancel(); sw = null; });
 document.addEventListener('contextmenu', ev => { if (ev.target.closest('[data-cell]')) ev.preventDefault(); });
-window.__clareia = { get state() { return S; }, C, obOpen, tourOpen };
+window.__clareia = { get state() { return S; }, get ui() { return ui; }, C, obOpen, tourOpen };
 
 /* ======================= Farol 3.0: recursos novos ======================= */
 const accName = id => id ? ((S.accounts || []).find(a => a.id === id) || {}).name || 'conta' : 'principal';
@@ -2448,6 +2525,137 @@ function planLine(f) {
   const st = { ok: ['ok', 'no ritmo'], behind: ['late', 'atrasado'], late: ['late', 'prazo vencido'] }[P.status];
   return `<span class="sub">guardar <b class="num">${brl(P.need)}</b>/mês até ${dmy(f.goalDate)} · você guardou ${brl(P.avg)}/mês · <b class="${st[0]}">${st[1]}</b></span>`;
 }
+
+/* ======================= Ponte AleYas: casa ======================= */
+window.__farolMockAleYas = {"ok":true,"versao":1,"revisao":927,"geradoEm":"2026-12-05T18:40:00Z","periodo":{"de":"2026-09-01","ate":"2026-12-31"},"lancamentos":[{"id":"aleyas:nota-bh-00896400","origem":"nota","data":"2026-11-28T18:52:37-03:00","dia":"2026-11-28","valor":415.29,"descricao":"Supermercados BH · Itatiaia (exemplo)","lugar":"Supermercado","porCategoria":[{"cat":"Proteínas","valor":185.58},{"cat":"Mercearia","valor":120.51},{"cat":"Hortifruti","valor":109.2}],"itens":23,"pagamento":"Cartão de crédito","por":null},{"id":"aleyas:fora-abc123","origem":"fora","data":"2026-11-30T23:10:00Z","valor":62.9,"descricao":"iFood (exemplo)","lugar":"iFood/delivery","porCategoria":[{"cat":"Comida pronta","valor":62.9}],"itens":1,"pagamento":null,"por":"Yas"},{"id":"aleyas:nota-bh-00901122","origem":"nota","data":"2026-12-03T10:05:00-03:00","dia":"2026-12-03","valor":238.4,"descricao":"Supermercados BH (exemplo)","lugar":"Supermercado","porCategoria":[{"cat":"Laticínios","valor":98.4},{"cat":"Limpeza","valor":140}],"itens":15,"pagamento":"Pix","por":null},{"id":"aleyas:fora-far77","origem":"fora","data":"2026-12-04T15:00:00-03:00","valor":54.3,"descricao":"Drogasil (exemplo)","lugar":"Farmácia","porCategoria":[{"cat":"Farmácia","valor":54.3}],"itens":1,"pagamento":null,"por":"Ale"}],"removidos":["aleyas:nota-xyz"],"resumoMensal":[{"mes":"2026-11","total":478.19,"mercado":415.29,"fora":62.9,"porCategoria":{"Proteínas":185.58,"Mercearia":120.51,"Hortifruti":109.2,"Comida pronta":62.9}},{"mes":"2026-12","total":292.7,"mercado":238.4,"fora":54.3,"porCategoria":{"Laticínios":98.4,"Limpeza":140,"Farmácia":54.3}}],"orcamento":{"mercadoMensal":1500,"porCategoria":{"Mercearia":600}}};
+const ALEYAS_APP = 'https://rodriguesalexandre.github.io/Alyas/';
+function casaGet() { try { return JSON.parse(localStorage.getItem('clareia.casa') || 'null') || {}; } catch (e) { return {}; } }
+function casaSet(c) { try { localStorage.setItem('clareia.casa', JSON.stringify(c)); } catch (e) {} }
+function casaCfg() { S.casaCfg = Object.assign({ pctMercado: 100, pctFora: 100, mapa: {}, links: {} }, S.casaCfg || {}); S.casaCfg.links = S.casaCfg.links || {}; S.casaCfg.mapa = S.casaCfg.mapa || {}; return S.casaCfg; }
+function casaItemsNow() { const c = casaGet(); return c.rows ? C.casaItems(c.rows, S) : []; }
+function casaOrc() { const c = casaGet(); try { return c.info && c.info.orcamento ? (typeof c.info.orcamento === 'string' ? JSON.parse(c.info.orcamento) : c.info.orcamento) : null; } catch (e) { return null; } }
+function casaAgo(iso) { if (!iso) return 'nunca'; const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000); return m < 1 ? 'agora' : m < 60 ? `há ${m} min` : m < 1440 ? `há ${Math.round(m / 60)} h` : `há ${Math.round(m / 1440)} dia(s)`; }
+function casaTxSet() { const s = new Set(); Object.values((S.casaCfg || {}).links || {}).forEach(l => l.txId && s.add(l.txId)); return s; }
+function tagByName(name) { let t = S.tags.find(x => x.name.toLowerCase() === String(name).toLowerCase()); if (!t) { t = { id: C.uid(), name: String(name).slice(0, 40), color: TAGC[S.tags.length % TAGC.length] }; S.tags.push(t); } return t; }
+
+async function casaFetch() {
+  if (!syncAvailable() || !SY.sheetId) return;
+  try {
+    const r = await client().readCasa(SY.sheetId);
+    const c = casaGet();
+    if (!r) { if (!c.demo) casaSet({ missing: true, at: new Date().toISOString() }); }
+    else casaSet({ rows: r.rows, info: r.info, at: new Date().toISOString() });
+    casaAuto(); if (['casa', 'totais', 'saldos'].includes(route())) render();
+  } catch (e) { const c = casaGet(); c.readErr = 'Não consegui ler a planilha agora.'; casaSet(c); }
+}
+// Concilia sozinho os casos claros (um candidato, mesma loja) e recalcula a previsão de mercado.
+function casaAuto() {
+  const items = casaItemsNow(); if (!items.length) return;
+  const cfg = casaCfg(), M = C.casaMatch(S, items); let n = 0;
+  M.auto.forEach(a => { cfg.links[a.id] = { status: 'conciliado', txId: a.txId, occKey: a.occKey }; casaEnrich(a.txId, items.find(i => i.id === a.id)); n++; });
+  ui.casaDuvida = M.duvida;
+  if (cfg.previsao) { const W = C.casaWeekly(casaItemsNow(), today()); const v = W ? Math.round(W.weekly / 7) : (casaOrc() && casaOrc().mercadoMensal ? Math.round(casaOrc().mercadoMensal * 100 * (cfg.pctMercado / 100) / 30) : 0); if (v !== (S.settings.extraForecast || 0)) { S.settings.extraForecast = v; n++; } }
+  if (n) { commit(); if (M.auto.length) toast(`${M.auto.length} compra(s) da casa conciliada(s) com seus lançamentos.`); }
+}
+function casaEnrich(txId, it) { const tx = S.txs.find(t => t.id === txId); if (!tx || !it) return; if (!(tx.tagIds || []).length) tx.tagIds = [tagByName(it.cat).id]; }
+
+function casaBanner() {
+  const items = casaItemsNow(); if (!items.length || ui.casaHide) return '';
+  const R = C.casaMonth(items, C.monthKey(today()), casaOrc());
+  if (!R.overBudget && !R.catOver.length) return '';
+  const msg = R.overBudget ? `mercado da casa passou do orçamento: <span class="num">${brl(R.mercado)}</span> de <span class="num">${brl(R.budget)}</span>` : `categoria acima do limite: ${R.catOver.map(c => `${esc(c.cat)} <span class="num">${brl(c.spent)}</span> / <span class="num">${brl(c.limit)}</span>`).join(', ')}`;
+  return `<div class="alert bill"><button class="grow" data-go="#casa"><b>Casa (AleYas)</b><span>${msg}</span></button><button class="x" data-act="casaHide" aria-label="Dispensar aviso">✕</button></div>`;
+}
+
+function casaCard() {
+  const c = casaGet(), items = casaItemsNow(); if (!items.length) return '';
+  const R = C.casaMonth(items, ui.mk, casaOrc());
+  return `<div class="sec" style="padding-top:40px;border-bottom:1px solid var(--line)">casa (AleYas)${c.demo ? ' · dados de exemplo' : ''}</div><ul class="list"><li><button class="li" data-go="#casa" style="padding-block:20px"><span class="grow"><span class="t">total da casa</span>
+    <span class="sub">minha parte <b class="num">${brl(R.mine)}</b>${R.dPrev != null ? ` · <span class="dlt ${Math.abs(R.dPrev) < 1 ? '' : R.dPrev > 0 ? 'down' : 'up'}">${R.dPrev > 0 ? '+' : ''}${Math.round(R.dPrev)}% vs mês passado</span>` : ''}</span>
+    <span class="sub">${R.top.slice(0, 3).map(t => `${esc(t.cat)} <span class="num">${brl(t.cents)}</span>`).join(' · ') || 'sem compras no mês'}</span>
+    ${R.budget ? `<span class="bar bud ${R.overBudget ? 'over' : R.budgetPct >= 80 ? 'warn' : 'ok'}" style="width:100%;max-width:260px;margin-top:6px"><i style="width:${Math.min(100, R.budgetPct)}%"></i></span><span class="sub">mercado <span class="num">${brl(R.mercado)}</span> de <span class="num">${brl(R.budget)}</span></span>` : ''}
+    <span class="sub">${c.info && c.info.erro ? '⚠ última sincronização falhou · ' : ''}atualizado ${casaAgo(c.info && c.info.ultimaSync || c.at)}${R.pend ? ` · ${R.pend} sem par no Farol` : ''}</span></span><span class="num t">${brl(R.total)}</span></button></li></ul>`;
+}
+
+function vCasa() {
+  const c = casaGet(), cfg = casaCfg(), items = casaItemsNow();
+  const head = back('casa (AleYas)');
+  if (!items.length) {
+    return `${head}<p class="note" style="padding-top:12px">${c.missing ? 'A planilha do Farol ainda não tem a aba <b>Casa_AleYas</b>: o script da ponte não rodou.' : syncAvailable() && SY.sheetId ? 'Ainda não li os gastos da casa.' : 'Entre com a conta Google (menu › conta Google e planilha) para o Farol ler os gastos da casa.'} O passo a passo de configuração está na conversa com o Claude: um script dentro da planilha busca o AleYas de hora em hora, com a chave guardada só lá.</p>
+    <div class="btns">${syncAvailable() && SY.sheetId ? '<button class="pill" data-act="casaReload">ler a planilha de novo</button>' : ''}<button class="pill on" data-act="casaDemo">ver com dados de exemplo</button></div>`;
+  }
+  const R = C.casaMonth(items, ui.mk, casaOrc()), mi = items.filter(i => i.dia.slice(0, 7) === ui.mk);
+  const occAll = C.allOccurrences(S, C.addDays(C.monthEnd(ui.mk), 75)); indexOcc(occAll);
+  const stChip = i => ({ conciliado: '<span class="chip ok">conciliado</span>', lancado: '<span class="chip ok">lançado</span>', ignorado: '<span class="chip">ignorado</span>', pendente: '<span class="chip warn">sem par</span>' })[i.status];
+  const duv = (ui.casaDuvida || []).filter(d => { const it = items.find(i => i.id === d.id); return it && it.status === 'pendente'; });
+  const pend = items.filter(i => i.status === 'pendente' && !duv.some(d => d.id === i.id) && C.ord(i.dia) >= C.ord(S.settings.startDate));
+  return `${head}
+  <p class="note" style="padding-top:10px">${c.demo ? '<b>Dados de exemplo</b> (não são seus). ' : ''}Atualizado ${casaAgo(c.info && c.info.ultimaSync || c.at)}${c.info && c.info.erro ? ` · <b class="late">a última tentativa falhou: ${esc(c.info.erro)}</b>` : ''}. O script busca o AleYas de hora em hora; para buscar já, use o menu <b>Farol › Sincronizar AleYas agora</b> na planilha.</p>
+  <ul class="list"><li class="li"><span class="grow"><span class="t">casa em ${mkLabel(ui.mk)}</span><span class="sub">mercado <span class="num">${brl(R.mercado)}</span> · fora <span class="num">${brl(R.fora)}</span>${R.dPrev != null ? ` · <span class="dlt ${R.dPrev > 0 ? 'down' : 'up'}">${R.dPrev > 0 ? '+' : ''}${Math.round(R.dPrev)}%</span> vs mês passado` : ''}</span></span><span class="num t">${brl(R.total)}</span></li>
+  <li class="li"><span class="grow"><span class="t">minha parte</span><span class="sub">mercado ${cfg.pctMercado}% · fora ${cfg.pctFora}%</span></span><span class="num t">${brl(R.mine)}</span></li>
+  ${R.budget ? `<li class="li"><span class="grow"><span class="t">orçamento de mercado (mês)</span><span class="bar bud ${R.overBudget ? 'over' : R.budgetPct >= 80 ? 'warn' : 'ok'}" style="width:100%;max-width:260px;margin-top:6px"><i style="width:${Math.min(100, R.budgetPct)}%"></i></span>${R.catOver.length ? `<span class="sub late">acima do limite: ${R.catOver.map(x => esc(x.cat)).join(', ')}</span>` : ''}</span><span class="num">${brl(R.mercado)} / ${brl(R.budget)}</span></li>` : ''}
+  ${R.top.length ? `<li class="li"><span class="grow"><span class="t">top categorias</span><span class="sub">${R.top.map(t => `${esc(t.cat)} <span class="num">${brl(t.cents)}</span>`).join(' · ')}</span></span></li>` : ''}</ul>
+  ${duv.length ? `<div class="sec">confirme: é o mesmo gasto?</div><ul class="list">${duv.map(d => { const it = items.find(i => i.id === d.id); return `<li class="li col"><span class="t">${esc(it.desc || it.lugar)} · <span class="num">${brl(it.cents)}</span> · ${dm(it.dia)}</span>${d.cands.map(cd => `<button class="pill sm" data-act="casaLink" data-id="${esc(it.id)}" data-k="${esc(cd.occKey)}">é “${esc(cd.desc)}” de ${dm(cd.date)}</button>`).join('')}<button class="linkb" data-act="casaNone" data-id="${esc(it.id)}">não é nenhum</button></li>`; }).join('')}</ul>` : ''}
+  ${pend.length ? `<div class="sec">sem par nos seus lançamentos · ${pend.length}</div><ul class="list">${pend.slice(0, 15).map(it => `<li class="li"><span class="grow"><span class="t">${esc(it.desc || it.lugar)}</span><span class="sub">${dmy(it.dia)} · ${esc(it.lugar)}${it.pagamento ? ' · ' + esc(it.pagamento) : ''} · minha parte <span class="num">${brl(it.mine)}</span></span></span><span class="rb"><button class="pill sm" data-act="casaLanca" data-id="${esc(it.id)}">lançar</button><button class="pill sm" data-act="casaIgn" data-id="${esc(it.id)}">ignorar</button></span></li>`).join('')}</ul>
+  <div class="btns"><button class="pill" data-act="casaLancaTodos">lançar todos (${pend.length})</button></div><p class="note">“Sem par” = a compra está no AleYas, mas não achei no Farol um lançamento com o mesmo valor (±R$ 0,05) de 1 dia antes a 3 dias depois. Se você ainda vai lançar a fatura ou importar o extrato, espere: a conciliação é automática. Lançar cria o gasto com a sua parte, como cartão (se foi no crédito) ou diário.</p>` : ''}
+  <div class="sec">compras da casa em ${mkLabel(ui.mk)}</div><ul class="list">${mi.map(it => `<li><button class="li" data-act="casaOpen" data-id="${esc(it.id)}"><span class="grow"><span class="t">${esc(it.desc || it.lugar)}</span><span class="sub">${dm(it.dia)} · ${esc(it.lugar)} → ${esc(it.cat)}${it.por ? ' · lançado por ' + esc(it.por) : ''} ${stChip(it)}</span></span><span class="r"><span class="num t">${brl(it.cents)}</span><span class="sub num">minha ${brl(it.mine)}</span></span></button></li>`).join('') || '<li class="empty">Nenhuma compra da casa neste mês.</li>'}</ul>
+  <div class="sec">configuração</div><ul class="list"><li><button class="li" data-act="casaCfgOpen"><span class="grow"><span class="t">minha parte, categorias e previsão</span><span class="sub">mercado ${cfg.pctMercado}% · fora ${cfg.pctFora}% · previsão de mercado no saldo ${cfg.previsao ? 'ligada' : 'desligada'}</span></span><span aria-hidden="true">›</span></button></li></ul>
+  <div class="btns">${c.demo ? '<button class="pill" data-act="casaDemoOff">sair dos dados de exemplo</button>' : '<button class="pill" data-act="casaReload">ler a planilha de novo</button>'}<a class="pill" href="${ALEYAS_APP}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">abrir o AleYas ↗</a></div>`;
+}
+function casaOpenSheet(id) {
+  const it = casaItemsNow().find(i => i.id === id); if (!it) return;
+  const tx = it.link && it.link.txId ? S.txs.find(t => t.id === it.link.txId) : null;
+  openSheet(esc(it.desc || it.lugar), `<ul class="list"><li class="li"><span class="grow"><span class="t">${dmy(it.dia)} · ${esc(it.lugar)}</span><span class="sub">${it.itens} item(ns)${it.pagamento ? ' · ' + esc(it.pagamento) : ''}${it.por ? ' · lançado por ' + esc(it.por) : ''} · categoria no Farol: ${esc(it.cat)}</span></span><span class="num t">${brl(it.cents)}</span></li>
+  ${it.porCategoria.map(p => `<li class="li"><span class="grow">${esc(p.cat)}</span><span class="num">${brl(p.cents)}</span></li>`).join('')}
+  <li class="li"><span class="grow"><span class="t">minha parte</span></span><span class="num t">${brl(it.mine)}</span></li>
+  <li class="li"><span class="grow"><span class="t">${{ conciliado: 'conciliado com', lancado: 'lançado no Farol como', ignorado: 'ignorado', pendente: 'sem par no Farol' }[it.status]}</span>${tx ? `<span class="sub">${esc(tx.desc)} · ${KL[tx.kind]}</span>` : ''}</span></li></ul>
+  <div class="act">${it.status === 'pendente' ? `<button class="pri" data-act="casaLanca" data-id="${esc(id)}">lançar minha parte</button><button class="sec2" data-act="casaIgn" data-id="${esc(id)}">ignorar</button>` : `<button class="sec2" data-act="casaUndo" data-id="${esc(id)}">${it.status === 'ignorado' ? 'voltar a considerar' : 'desfazer vínculo'}</button>`}</div>
+  <div class="btns"><a class="pill" href="${ALEYAS_APP}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">ver a nota no AleYas ↗</a></div>`);
+}
+function casaCfgSheet() {
+  const cfg = casaCfg(), W = C.casaWeekly(casaItemsNow(), today()), orc = casaOrc();
+  const lugares = Object.keys(C.CASA_MAPA);
+  openSheet('casa: configuração', `<form class="fm" id="casaF"><div class="two"><label>minha parte no mercado (%)<input name="pm" type="number" min="0" max="100" value="${cfg.pctMercado}"></label><label>minha parte fora (%)<input name="pf" type="number" min="0" max="100" value="${cfg.pctFora}"></label></div>
+  <p class="meta" style="padding:0">Hoje você paga tudo: 100%. Se passarem a dividir, mude aqui; vale para o resumo, os lançamentos novos e o espelho na planilha.</p>
+  <div class="sec" style="padding:8px 0 0">categoria (tag) no Farol para cada lugar do AleYas</div>
+  ${lugares.map(l => `<label>${esc(l)}<input name="map_${esc(l)}" maxlength="40" value="${esc(cfg.mapa[l] || C.CASA_MAPA[l])}"></label>`).join('')}
+  <label class="chk"><input type="checkbox" name="prev"${cfg.previsao ? ' checked' : ''}> somar a previsão de mercado no saldo futuro (${W ? `média de ${brl(W.weekly)}/semana nas últimas ${W.weeks} semana(s)` : orc && orc.mercadoMensal ? `orçamento de ${brl(Math.round(orc.mercadoMensal * 100))}/mês` : 'sem dados ainda'})</label>
+  <p class="meta" style="padding:0">Ligue só se a sua previsão de diário <b>não</b> cobre o mercado — senão conta duas vezes.</p></form>
+  <div class="act"><button class="pri" data-act="casaCfgSave">salvar</button></div>`);
+}
+function casaLancar(id, silent) {
+  const it = casaItemsNow().find(i => i.id === id); if (!it || it.status !== 'pendente') return false;
+  const credito = /cr[eé]dito/i.test(it.pagamento || '') && S.cards.length;
+  const t = { id: C.uid(), kind: credito ? 'card' : 'daily', desc: `${it.lugar}${it.desc ? ' · ' + it.desc : ''}`.slice(0, 80), cents: it.mine, date: C.ord(it.dia) < C.ord(S.settings.startDate) ? S.settings.startDate : it.dia, tagIds: [tagByName(it.cat).id], cardId: credito ? S.cards[0].id : null, fundId: null, rec: { type: 'once' }, ex: {}, createdAt: Date.now(), ext: it.id };
+  S.txs.push(t); casaCfg().links[id] = { status: 'lancado', txId: t.id, occKey: t.id + ':0' };
+  if (!silent) { closeSheet(); commit(`Lançado: ${t.desc} · ${brl(t.cents)}`); }
+  return true;
+}
+Object.assign(VIEWS, { casa: vCasa });
+EXTRAS.unshift(['#casa', 'casa (AleYas)']);
+Object.assign(ACTS, {
+  casaDemo: () => { const P = window.__farolMockAleYas; casaSet({ demo: true, rows: C.casaRowsFromResponse(P), info: { ultimaSync: new Date().toISOString(), orcamento: JSON.stringify(P.orcamento), revisao: P.revisao }, at: new Date().toISOString() }); casaAuto(); render(); },
+  casaDemoOff: () => { casaSet({}); ui.casaDuvida = []; render(); },
+  casaReload: () => { if (!syncAvailable() || !SY.sheetId) return toast('Entre com a conta Google primeiro.'); toast('Lendo a planilha…'); casaFetch(); },
+  casaHide: () => { ui.casaHide = true; render(); },
+  casaOpen: b => casaOpenSheet(b.dataset.id),
+  casaCfgOpen: () => casaCfgSheet(),
+  casaCfgSave: () => {
+    const f = $('#casaF'), cfg = casaCfg(), cl = v => Math.max(0, Math.min(100, Math.round(+v)));
+    cfg.pctMercado = cl(f.pm.value); cfg.pctFora = cl(f.pf.value);
+    Object.keys(C.CASA_MAPA).forEach(l => { const v = (f[`map_${l}`] || {}).value; const t = (v || '').trim(); if (t && t !== C.CASA_MAPA[l]) cfg.mapa[l] = t; else delete cfg.mapa[l]; });
+    cfg.previsao = f.prev.checked; if (!cfg.previsao) S.settings.extraForecast = 0;
+    closeSheet(); commit('Configuração da casa salva.'); casaAuto(); render();
+  },
+  casaLink: b => { const cfg = casaCfg(), o = occIndex[b.dataset.k]; if (!o) return; cfg.links[b.dataset.id] = { status: 'conciliado', txId: o.txId, occKey: o.key }; casaEnrich(o.txId, casaItemsNow().find(i => i.id === b.dataset.id)); ui.casaDuvida = (ui.casaDuvida || []).filter(d => d.id !== b.dataset.id); commit('Conciliado.'); },
+  casaNone: b => { ui.casaDuvida = (ui.casaDuvida || []).filter(d => d.id !== b.dataset.id); render(); },
+  casaLanca: b => casaLancar(b.dataset.id),
+  casaLancaTodos: () => { const ids = casaItemsNow().filter(i => i.status === 'pendente' && !(ui.casaDuvida || []).some(d => d.id === i.id) && C.ord(i.dia) >= C.ord(S.settings.startDate)).map(i => i.id); snap(); let n = 0; ids.forEach(id => { if (casaLancar(id, true)) n++; }); commit(); undoable(`${n} compra(s) da casa lançada(s).`); },
+  casaIgn: b => { casaCfg().links[b.dataset.id] = { status: 'ignorado' }; closeSheet(); commit('Ignorado.'); },
+  casaUndo: b => { const l = casaCfg().links[b.dataset.id]; if (l && l.status === 'lancado' && l.txId) { S.txs = S.txs.filter(t => t.id !== l.txId); } delete casaCfg().links[b.dataset.id]; closeSheet(); commit('Desfeito.'); casaAuto(); }
+});
+document.addEventListener('submit', ev => { if (ev.target.id === 'casaF') { ev.preventDefault(); document.querySelector('[data-act=casaCfgSave]').click(); } });
+
 // Telas registradas acima: redesenha se o app abriu direto numa delas (ex.: link #graficos).
 if (S.onboarded && VIEWS[(location.hash || '').slice(1)] && document.querySelector('#view .empty') === null) render();
 }
