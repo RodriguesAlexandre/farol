@@ -1214,22 +1214,31 @@ body.full .top,body.full .nav,body.full #banners{display:none}
   const API = 'https://sheets.googleapis.com/v4/spreadsheets', DRIVE = 'https://www.googleapis.com/drive/v3/files';
   const SCOPE = 'https://www.googleapis.com/auth/drive.file openid email';
   function Client(opts) {
-    let token = null, tokenExp = 0, tokenClient = null;
+    let token = null, tokenExp = 0, tokenClient = null, pending = null;
+    const TK = 'farol.tok';
+    // O token (1 h, só acesso à planilha do app) fica guardado para reabrir o app sem pedir login de novo.
+    try { const o = JSON.parse(localStorage.getItem(TK) || 'null'); if (o && o.exp > Date.now() + 60000) { token = o.t; tokenExp = o.exp; } } catch (e) {}
+    const keep = () => { try { if (token) localStorage.setItem(TK, JSON.stringify({ t: token, exp: tokenExp })); else localStorage.removeItem(TK); } catch (e) {} };
     const loadGis = () => new Promise((ok, no) => { if (window.google && google.accounts) return ok(); const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.onload = ok; s.onerror = () => no(new Error('não foi possível carregar o login do Google')); document.head.appendChild(s); });
-    async function auth(interactive) {
-      if (token && Date.now() < tokenExp - 60000) return token;
+    // Carrega o login do Google antes do toque: no iPhone a janela só abre se for pedida direto no toque.
+    async function prime() {
       await loadGis();
-      return new Promise((ok, no) => {
-        tokenClient = google.accounts.oauth2.initTokenClient({ client_id: opts.clientId, scope: SCOPE, prompt: interactive ? 'consent' : '',
-          callback: r => { if (r.error) return no(new Error(r.error)); token = r.access_token; tokenExp = Date.now() + (r.expires_in || 3600) * 1000; ok(token); },
-          error_callback: e => no(new Error(e.type || 'login cancelado')) });
-        tokenClient.requestAccessToken({ prompt: interactive ? 'select_account' : '' });
-      });
+      if (!tokenClient) tokenClient = google.accounts.oauth2.initTokenClient({ client_id: opts.clientId, scope: SCOPE,
+        callback: r => { const p = pending; pending = null; if (!p) return; if (r.error) return p.no(new Error(r.error)); token = r.access_token; tokenExp = Date.now() + (r.expires_in || 3600) * 1000; keep(); p.ok(token); },
+        error_callback: e => { const p = pending; pending = null; if (p) p.no(new Error(e.type || 'login cancelado')); } });
+    }
+    const hasToken = () => !!token && Date.now() < tokenExp - 60000;
+    // interactive = false: nunca abre janela (sincronização em segundo plano). true: chame direto no toque.
+    function auth(interactive, hint) {
+      if (hasToken()) return Promise.resolve(token);
+      if (!interactive) return Promise.reject(new Error('reconectar'));
+      const go = () => new Promise((ok, no) => { if (pending) pending.no(new Error('login cancelado')); pending = { ok, no }; tokenClient.requestAccessToken(hint ? { prompt: '', login_hint: hint } : { prompt: 'select_account' }); });
+      return tokenClient ? go() : prime().then(go);
     }
     async function call(url, init = {}, retry = true) {
       const t = await auth(false);
       const r = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json', ...(init.headers || {}) } });
-      if (r.status === 401 && retry) { token = null; return call(url, init, false); }
+      if (r.status === 401) { token = null; keep(); throw new Error('reconectar'); }
       if (!r.ok) throw new Error('Google respondeu ' + r.status);
       return r.status === 204 ? null : r.json();
     }
@@ -1295,8 +1304,8 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       await call(`${API}/${id}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data: Object.entries(data).map(([k, v]) => ({ range: k + '!A1', values: v })) }) });
     }
     async function email() { try { const r = await call('https://www.googleapis.com/oauth2/v3/userinfo'); return r.email || ''; } catch (e) { return ''; } }
-    function signOut() { if (token && window.google && google.accounts) google.accounts.oauth2.revoke(token, () => {}); token = null; }
-    return { auth, findOrCreate, read, readCasa, write, signOut, email, upload, fetchFile };
+    function signOut() { if (token && window.google && google.accounts) google.accounts.oauth2.revoke(token, () => {}); token = null; keep(); }
+    return { auth, prime, hasToken, findOrCreate, read, readCasa, write, signOut, email, upload, fetchFile };
   }
   root.Sync = { TABS, toSheets, fromSheets, Client };
 })(typeof module !== 'undefined' ? module.exports : window);
@@ -1521,7 +1530,7 @@ function tagForm(id) {
 /* ---------- MENU e subtelas ---------- */
 const MENU = [['account', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 3v18"/></svg>', 'conta Google e planilha'], ['perfil', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>', 'editar perfil'], ['obForecast', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 7h3a5 5 0 0 1 0 10H9z" /><circle cx="12" cy="12" r="10" stroke-dasharray="2 3"/></svg>', 'previsão de diário'], ['#cartoes', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>', 'cartões de crédito'], ['#ajustes', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>', 'configurações'], ['#ajuda', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.7M12 17h.01"/></svg>', 'ajuda'], ['#dados', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/></svg>', 'dados e backup'], ['#sobre', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 6h14M5 11h14M5 16h10"/></svg>', 'sobre e fidelidade']];
 const EXTRAS = [['#graficos', 'gráficos'], ['#patrimonio', 'patrimônio e meta'], ['#contas', 'contas e transferências'], ['#dividir', 'despesas divididas'], ['#importar', 'importar extrato'], ['#historico', 'histórico de alterações'], ['#simular', 'simular uma compra'], ['#assinaturas', 'assinaturas'], ['#economias', 'economias'], ['#partida', 'ponto de partida']];
-const vMenu = () => `<div class="prof"><h2>${esc((S.profile && S.profile.name) || 'você')}</h2><p>${esc(SY.email || 'controle financeiro pessoal')}</p><button class="chipb" data-act="account" id="syncChip" style="border:0">${(SY.sheetId && !SY.pending && !SY.error ? '✓ ' : '') + syncStatus()}</button></div>
+const vMenu = () => `<div class="prof"><h2>${esc((S.profile && S.profile.name) || 'você')}</h2><p>${esc(SY.email || 'controle financeiro pessoal')}</p><button class="chipb" data-act="${SY.needLogin ? 'syncNow' : 'account'}" id="syncChip" style="border:0">${(SY.sheetId && !SY.pending && !SY.error && !SY.needLogin ? '✓ ' : '') + syncStatus()}</button></div>
 <ul class="list">${MENU.map(([k, i, t]) => k.startsWith('#') ? `<li><a class="li" href="${k}"><span class="mi" aria-hidden="true">${i}</span><span class="grow"><span class="t" style="font-weight:500;font-size:16px">${t}</span></span><span aria-hidden="true" style="color:var(--muted)">›</span></a></li>` : `<li><button class="li" data-act="${k}"><span class="mi" aria-hidden="true">${i}</span><span class="grow"><span class="t" style="font-weight:500;font-size:16px">${t}</span></span><span aria-hidden="true" style="color:var(--muted)">›</span></button></li>`).join('')}</ul>
 <div class="sec">extras do Farol</div><ul class="list">${EXTRAS.map(([k, t]) => `<li><a class="li" href="${k}"><span class="mi" aria-hidden="true">${extraIcon(k)}</span><span class="grow"><span class="t" style="font-weight:500;font-size:16px">${t}</span></span><span aria-hidden="true" style="color:var(--muted)">›</span></a></li>`).join('')}</ul>
 <p class="ver">Farol · versão 3.3 · uso pessoal</p>`;
@@ -2057,6 +2066,7 @@ function syncStatus() {
   if (!syncAvailable()) return 'salvo neste aparelho';
   if (!SY.sheetId) return 'salvo neste aparelho · sem conta Google';
   if (!navigator.onLine) return 'sem internet · ' + (SY.pending ? 'alterações aguardando envio' : 'em dia');
+  if (SY.needLogin && !syncing) return 'toque para reconectar';
   if (SY.error) return 'erro ao sincronizar';
   return syncing ? 'sincronizando…' : SY.pending ? 'alterações aguardando envio' : 'sincronizado com Google Sheets';
 }
@@ -2066,7 +2076,7 @@ async function push() {
   if (!syncAvailable() || !SY.sheetId || !SY.pending || !navigator.onLine || syncing) return;
   syncing = true; refreshSync();
   try { await client().write(SY.sheetId, S); SY.pending = false; SY.lastSyncedAt = S.updatedAt; SY.error = ''; weeklyBackup(); }
-  catch (e) { SY.error = e.message; }
+  catch (e) { if (e.message === 'reconectar') { SY.needLogin = true; SY.error = ''; } else SY.error = e.message; }
   finally { syncing = false; syncSave(); refreshSync(); }
 }
 async function pull(interactive) {
@@ -2089,16 +2099,19 @@ async function signIn() {
     SY.sheetId = f.id; SY.email = await client().email(); SY.error = ''; syncSave();
     syncing = false;
     const r = await pull();
-    if (OB) { obClose(); if (syncAvailable() && SY.sheetId && navigator.onLine) setTimeout(() => { client().auth(false).then(() => pull()).then(r => { if (r === 'baixados') toast('Dados atualizados da planilha.'); }).catch(() => { SY.error = ''; refreshSync(); }); }, 400);
-if (!S.onboarded) obOpen('first'); }
+    if (OB) { obClose(); if (!S.onboarded) obOpen('first'); }
     toast(r === 'enviados' ? 'Planilha criada e dados enviados.' : r === 'baixados' ? 'Dados carregados da planilha.' : r === 'conflito' ? 'Escolha quais dados manter.' : 'Sincronizado.');
   } catch (e) { syncing = false; SY.error = e.message; syncSave(); toast('Não foi possível entrar: ' + e.message); }
   refreshSync();
 }
-async function syncNow() {
-  try { syncing = true; refreshSync(); await client().auth(false); syncing = false; const r = await pull(); toast(r === 'baixados' ? 'Dados atualizados da planilha.' : 'Sincronizado.'); }
-  catch (e) { syncing = false; try { await client().auth(true); return syncNow(); } catch (e2) { SY.error = e2.message; syncSave(); toast('Não foi possível sincronizar.'); } }
-  refreshSync();
+// Chamada direto no toque: se precisar de login, a janela do Google abre antes de qualquer espera.
+function syncNow() {
+  const c = client(), p = c.hasToken() ? Promise.resolve() : c.auth(true, SY.email);
+  syncing = true; refreshSync();
+  return p.then(() => { SY.needLogin = false; SY.error = ''; syncing = false; return pull(); })
+    .then(r => { syncSave(); toast(r === 'baixados' ? 'Dados atualizados da planilha.' : r === 'conflito' ? 'Escolha quais dados manter.' : 'Sincronizado.'); })
+    .catch(e => { syncing = false; if (/popup|reconectar|cancel/i.test(e.message)) { SY.needLogin = true; SY.error = ''; toast('O Google não abriu a janela de login. Toque de novo em “sincronizar agora”.'); } else { SY.error = e.message; toast('Não foi possível sincronizar: ' + e.message); } syncSave(); })
+    .finally(() => refreshSync());
 }
 function conflictSheet() {
   const r = ui.conflict;
@@ -2110,11 +2123,11 @@ function accountSheet() {
   const on = !!SY.sheetId;
   openSheet('conta Google', !syncAvailable() ? `<p class="meta" style="font-size:16px">A sincronização com o Google Sheets funciona na versão publicada do app (GitHub Pages). Aqui no Claude os dados ficam só neste navegador.</p>` :
     on ? `<ul class="list"><li class="li"><span class="grow"><span class="t">${esc(SY.email || 'conectado')}</span><span class="sub">${esc(syncStatus())}${SY.error ? ' — ' + esc(SY.error) : ''}</span></span></li></ul>
-    <div class="btns"><button class="pill on" data-act="syncNow">sincronizar agora</button><a class="pill" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(SY.sheetId)}/edit" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">abrir planilha</a><button class="pill" data-act="signOut">sair</button></div>
+    <div class="btns"><button class="pill on" data-act="syncNow">${SY.needLogin ? 'reconectar e sincronizar' : 'sincronizar agora'}</button><a class="pill" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(SY.sheetId)}/edit" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">abrir planilha</a><button class="pill" data-act="signOut">sair</button></div>
     <p class="note">A planilha “${esc(sheetTitle())}” fica no seu Google Drive. O app só tem acesso a ela, não ao resto do Drive. Editar a planilha direto funciona: toque em “sincronizar agora” depois.</p>`
     : `<p class="meta" style="font-size:16px">Entre com a sua conta Google para guardar tudo numa planilha no seu Drive e usar o app no celular e no computador. O app só terá acesso à planilha que ele mesmo criar.</p><div class="act"><button class="pri" data-act="signIn">entrar com Google</button></div>`);
 }
-function refreshSync() { const el = $('#syncChip'); if (el) el.textContent = (SY.sheetId && !SY.pending && !SY.error ? '✓ ' : '') + syncStatus(); }
+function refreshSync() { const el = $('#syncChip'); if (el) el.textContent = (SY.sheetId && !SY.pending && !SY.error && !SY.needLogin ? '✓ ' : '') + syncStatus(); }
 window.addEventListener('online', () => { if (SY.pending) push(); refreshSync(); });
 window.addEventListener('offline', refreshSync);
 
@@ -2326,7 +2339,9 @@ new ResizeObserver(() => drawHz()).observe(document.body);
 
 S = load(); save();
 if (location.hash === '#novo') { history.replaceState(null, '', '#saldos'); render(); addSheet(); } else { render(); if (route() === 'saldos') requestAnimationFrame(() => { const r = document.querySelector(`[data-cell="${today()}"]`); if (r && r.getBoundingClientRect().top > innerHeight * .6) r.scrollIntoView({ block: 'center' }); }); }
-if (syncAvailable() && SY.sheetId && navigator.onLine) setTimeout(() => { client().auth(false).then(() => pull()).then(r => { if (r === 'baixados') toast('Dados atualizados da planilha.'); }).catch(() => { SY.error = ''; refreshSync(); }); }, 400);
+if (/popup/i.test(SY.error || '')) { SY.error = ''; SY.needLogin = true; syncSave(); }
+if (syncAvailable()) client().prime().catch(() => {});
+if (syncAvailable() && SY.sheetId && navigator.onLine) setTimeout(() => { client().auth(false).then(() => { SY.needLogin = false; return pull(); }).then(r => { SY.error = ''; syncSave(); refreshSync(); if (r === 'baixados') toast('Dados atualizados da planilha.'); }).catch(e => { if (e.message === 'reconectar') SY.needLogin = true; SY.error = ''; syncSave(); refreshSync(); }); }, 400);
 if (!S.onboarded) obOpen('first'); else if (pinGet()) { ui.locked = true; lockOpen('unlock'); }
 
 /* arrastar o painel pela alça/cabeçalho para baixo fecha */
@@ -3312,11 +3327,11 @@ function vMenu2() {
   const E = C.emergency(S, today()), N = C.netWorth(S, today());
   const LB = C.budgetStatus(S, C.monthKey(today()), today()), lw = LB.filter(b => b.level !== 'ok').length;
   const tiles = [['#rapido', 'lançar rápido', '“uber 23”'], ['#graficos', 'gráficos', 'projeções'], ['#limites', 'limites', LB.length ? (lw ? lw + ' no alerta' : 'tudo dentro') : 'definir'], ['#patrimonio', 'patrimônio', mfmt(N.investimentos + N.economias)]];
-  return `<div class="prof"><h2>${esc((S.profile && S.profile.name) || 'você')}</h2><p>${esc(SY.email || 'controle financeiro pessoal')}</p><button class="chipb" data-act="account" id="syncChip" style="border:0">${(SY.sheetId && !SY.pending && !SY.error ? '✓ ' : '') + syncStatus()}</button>${themeBtn()}</div>
+  return `<div class="prof"><h2>${esc((S.profile && S.profile.name) || 'você')}</h2><p>${esc(SY.email || 'controle financeiro pessoal')}</p><button class="chipb" data-act="${SY.needLogin ? 'syncNow' : 'account'}" id="syncChip" style="border:0">${(SY.sheetId && !SY.pending && !SY.error && !SY.needLogin ? '✓ ' : '') + syncStatus()}</button>${themeBtn()}</div>
   <div class="tiles">${tiles.map(([k, t, s]) => `<a href="${k}" class="tile"><span class="mi">${menuIcon(k)}</span><b>${t}</b><small>${esc(s)}</small></a>`).join('')}</div>
   ${E.covered != null ? `<a class="resbar" href="#patrimonio"><span>reserva de emergência</span><div class="gbar res"><i style="width:${Math.min(100, E.covered / E.months * 100)}%"></i></div><small>${E.covered.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} de ${E.months} meses</small></a>` : ''}
   ${G.map(([g, it]) => `<div class="sec">${g}</div><ul class="list">${it.map(row).join('')}</ul>`).join('')}
-  <p class="ver">Farol · versão 3.5 · uso pessoal</p>`;
+  <p class="ver">Farol · versão 3.5.1 · uso pessoal</p>`;
 }
 VIEWS.menu = vMenu2;
 
