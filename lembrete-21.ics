@@ -1,0 +1,21 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Farol//lembrete//PT
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:farol-checkin-21@farol
+DTSTAMP:20261205T000000Z
+DTSTART;TZID=America/Sao_Paulo:20261205T210000
+DTEND;TZID=America/Sao_Paulo:20261205T211000
+RRULE:FREQ=DAILY
+SUMMARY:Farol: check-in do dia
+DESCRIPTION:Lance os gastos de hoje e faça o check-in. https://rodriguesalexandre.github.io/farol/
+URL:https://rodriguesalexandre.github.io/farol/
+TRANSP:TRANSPARENT
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Farol: check-in do dia
+TRIGGER:PT0M
+END:VALARM
+END:VEVENT
+END:VCALENDAR
