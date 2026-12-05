@@ -70,6 +70,12 @@ main{flex:1;padding-bottom:110px}
 .empty{padding:28px 20px;text-align:center;color:var(--muted)}
 .b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;color:#fff;font-size:12px;font-weight:800;flex:none;line-height:1}
 .b.in{background:var(--in)}.b.out{background:var(--out)}.b.daily{background:var(--daily)}.b.save,.b.withdraw{background:var(--save)}.b.card{background:var(--card)}.b.adjust{background:var(--adj)}
+.adv{border:1px solid var(--line);border-radius:14px;padding:4px 12px}.adv summary{list-style:none;cursor:pointer;display:grid;gap:2px;padding:10px 22px 10px 0;position:relative}.adv summary::-webkit-details-marker{display:none}
+.adv summary::after{content:'⌄';position:absolute;right:2px;top:8px;font-size:20px;color:var(--muted);transition:transform .2s}.adv[open] summary::after{transform:rotate(180deg)}
+.adv summary .t{color:var(--ink);font-size:16px}.adv summary .sub{font-weight:400}
+.seg2{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line);color:var(--ink);font-size:16px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:3px;gap:2px}.seg label{display:block!important;cursor:pointer}.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg span{display:block;padding:6px 14px;border-radius:999px;font-size:14px;color:var(--muted);font-weight:600}.seg input:checked+span{background:var(--acc);color:#fff}.seg input:focus-visible+span{outline:2px solid var(--acc);outline-offset:2px}
 .b.transfer{background:#5c7cfa}
 .bar.bud{border-color:var(--line)}.bar.bud i{background:var(--in)}.bar.bud.warn i{background:#f59f00}.bar.bud.over i{background:var(--out)}
 .splitbox{display:grid;gap:8px;border:1px solid var(--line);border-radius:14px;padding:10px 12px}
@@ -342,7 +348,15 @@ body.full .top,body.full .nav,body.full #banners{display:none}
   // Linha do tempo diária desde o início do controle até `to`.
   // Regra observada no vídeo oficial: dias passados e hoje usam o diário registrado;
   // dias depois de hoje usam previsão diária + diário registrado naquele dia.
+  // Tag com "configurações avançadas": movimentações com ela podem ser ignoradas em saldos e em cada cálculo.
+  const METRICS = ['saldos', 'performance', 'economizado', 'custo', 'diario'];
+  function ignorer(state) {
+    const m = {}; METRICS.forEach(k => m[k] = new Set());
+    (state.tags || []).forEach(t => (t.ignore || []).forEach(k => m[k] && m[k].add(t.id)));
+    return (o, k) => m[k].size > 0 && (o.tagIds || []).some(id => m[k].has(id));
+  }
   function timeline(state, to, today) {
+    const ign = ignorer(state);
     const s = state.settings; const start = s.startDate; const days = [];
     if (ord(to) < ord(start)) return { days, byDate: {}, occ: [] };
     const occ = allOccurrences(state, to).filter(o => ord(o.date) >= ord(start));
@@ -351,7 +365,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     for (let o = ord(start); o <= ord(to); o++) {
       const d = fromOrd(o); const list = byDate[d] || [];
       const r = { date: d, in: 0, out: 0, daily: 0, card: 0, save: 0, withdraw: 0, adjust: 0, transfer: 0, forecast: 0, items: list };
-      for (const x of list) r[x.kind] += x.cents;
+      for (const x of list) { if (ign(x, 'saldos')) { x.ignSaldo = true; continue; } r[x.kind] += x.cents; }
       if (o > tO && s.useForecast) r.forecast = s.dailyForecast || 0;
       r.dailyShown = r.daily + r.forecast;
       r.econ = r.save - r.withdraw; r.all = r.in + r.withdraw + r.adjust - r.out - r.daily - r.card - r.save;
@@ -375,21 +389,24 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     const entradas = sum('in'), saidas = sum('out'), diarios = sum('daily'), cartoes = sum('card');
     const aportes = sum('save'), resgates = sum('withdraw'), ajustes = sum('adjust');
     const economias = aportes - resgates;
-    const performance = entradas - saidas - diarios - economias - cartoes - previsao;
-    const custoDeVida = saidas + diarios + cartoes + previsao;
+    const ign = ignorer(state);
+    const sm = (k, m) => occ.filter(o => o.kind === k && !ign(o, m)).reduce((a, o) => a + o.cents, 0);
+    const performance = sm('in', 'performance') - sm('out', 'performance') - sm('daily', 'performance') - (sm('save', 'performance') - sm('withdraw', 'performance')) - sm('card', 'performance') - previsao;
+    const custoDeVida = sm('out', 'custo') + sm('daily', 'custo') + sm('card', 'custo') + previsao;
+    const entE = sm('in', 'economizado'), ecoE = sm('save', 'economizado') - sm('withdraw', 'economizado');
     // Custo fixo: saídas e gastos com cartão que se repetem (repetição) ou são parcelas, como caem neste mês.
-    const fixas = occ.filter(o => (o.kind === 'out' || o.kind === 'card') && (o.recType === 'repeat' || o.recType === 'inst'));
+    const fixas = occ.filter(o => (o.kind === 'out' || o.kind === 'card') && (o.recType === 'repeat' || o.recType === 'inst') && !ign(o, 'custo'));
     const fixoRecorrente = fixas.filter(o => o.recType === 'repeat').reduce((a, o) => a + o.cents, 0);
     const fixoParcelas = fixas.filter(o => o.recType === 'inst').reduce((a, o) => a + o.cents, 0);
     const custoFixo = fixoRecorrente + fixoParcelas, custoVariavel = custoDeVida - custoFixo;
     const nDays = dim(+mk.slice(0, 4), +mk.slice(5, 7));
     const tO = ord(today), sO = ord(startM);
     const diasAteHoje = tO < sO ? 0 : Math.min(nDays, tO - sO + 1);
-    const diariosAteHoje = occ.filter(o => o.kind === 'daily' && ord(o.date) <= tO).reduce((a, o) => a + o.cents, 0);
+    const diariosAteHoje = occ.filter(o => o.kind === 'daily' && ord(o.date) <= tO && !ign(o, 'diario')).reduce((a, o) => a + o.cents, 0);
     const isCur = tO >= sO && tO <= ord(end);
-    const dmDiv = isCur ? diasAteHoje : nDays, dmBase = isCur ? diariosAteHoje : diarios;
+    const dmDiv = isCur ? diasAteHoje : nDays, dmBase = isCur ? diariosAteHoje : sm('daily', 'diario');
     const ideal = state.settings.savingsIdealPct == null ? 10 : state.settings.savingsIdealPct;
-    const pct = entradas > 0 ? economias / entradas * 100 : null;
+    const pct = entE > 0 ? ecoE / entE * 100 : null;
     const prevEnd = tl.days.find(d => d.date === addDays(startM, -1));
     const opening = prevEnd ? prevEnd.balance : state.settings.startBalance;
     const closing = days.length ? days[days.length - 1].balance : opening;
@@ -402,7 +419,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       performanceLabel: performance < 0 ? 'faltou dinheiro' : 'sobrou dinheiro',
       economizadoLabel: !pct ? 'nada guardado' : (pct >= ideal ? 'dentro do ideal' : 'abaixo do ideal'),
       custoLabel: custoDeVida > entradas ? 'acima da renda' : 'dentro da renda',
-      diarioMedioDivisor: dmDiv, diarioMedio: dmDiv ? Math.round(dmBase / dmDiv) : 0, diasPrevisao: days.filter(d => d.forecast > 0).length, previsaoDiaria: state.settings.dailyForecast || 0,
+      entE, ecoE, diarioMedioDivisor: dmDiv, diarioMedio: dmDiv ? Math.round(dmBase / dmDiv) : 0, diasPrevisao: days.filter(d => d.forecast > 0).length, previsaoDiaria: state.settings.dailyForecast || 0,
       performanceSemPrevisao: performance + previsao, custoSemPrevisao: custoDeVida - previsao,
       diasAteHoje, diarioMedioAteHoje: diasAteHoje ? Math.round(diariosAteHoje / diasAteHoje) : 0,
       nDays, opening, closing, minDay, firstNeg, days, occ
@@ -417,12 +434,12 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       const mk = `${year}-${pad(m)}`;
       if (ord(monthEnd(mk)) < ord(state.settings.startDate)) { meses.push({ mk, empty: true }); continue; }
       const t = monthTotals(state, mk, today);
-      meses.push({ mk, performance: t.performance, performanceSemPrevisao: t.performanceSemPrevisao, custoDeVida: t.custoDeVida, custoSemPrevisao: t.custoSemPrevisao, entradas: t.entradas, economias: t.economias, economizadoPct: t.economizadoPct, diarios: t.diarios, nDays: t.nDays, diarioMedio: t.diarioMedio, custoFixo: t.custoFixo, custoVariavel: t.custoVariavel, custoFixoPct: t.custoFixoPct });
+      meses.push({ mk, performance: t.performance, performanceSemPrevisao: t.performanceSemPrevisao, custoDeVida: t.custoDeVida, custoSemPrevisao: t.custoSemPrevisao, entradas: t.entradas, economias: t.economias, economizadoPct: t.economizadoPct, diarios: t.diarios, nDays: t.nDays, diarioMedio: t.diarioMedio, entE: t.entE, ecoE: t.ecoE, custoFixo: t.custoFixo, custoVariavel: t.custoVariavel, custoFixoPct: t.custoFixoPct });
     }
-    const v = meses.filter(x => !x.empty), S = k => v.reduce((a, x) => a + x[k], 0);
+    const v = meses.filter(x => !x.empty), S = k => v.reduce((a, x) => a + x[k], 0), v2 = S;
     const ent = S('entradas'), eco = S('economias');
     return { year, meses, custoFixo: S('custoFixo'), custoVariavel: S('custoVariavel'), custoFixoPct: ent > 0 ? S('custoFixo') / ent * 100 : null, performance: S('performance'), custoDeVida: S('custoDeVida'), custoSemPrevisao: S('custoSemPrevisao'), entradas: ent, economias: eco,
-      economizadoPct: ent > 0 ? eco / ent * 100 : null, diarioMedio: v.length ? Math.round(v.reduce((a, x) => a + x.diarioMedio, 0) / v.length) : 0 };
+      economizadoPct: (() => { const a = v2('entE'), b = v2('ecoE'); return a > 0 ? b / a * 100 : null; })(), diarioMedio: v.length ? Math.round(v.reduce((a, x) => a + x.diarioMedio, 0) / v.length) : 0 };
   }
 
   function dailyRoom(state, mk, today) {
@@ -567,7 +584,8 @@ body.full .top,body.full .nav,body.full #banners{display:none}
     const bal = new Map(accs.map(a => [a.id, 0])); bal.set(null, state.settings.startBalance);
     const add = (id, v) => { const k = bal.has(id) ? id : null; bal.set(k, bal.get(k) + v); };
     if (ord(date) >= ord(state.settings.startDate)) {
-      allOccurrences(state, date).filter(o => ord(o.date) >= ord(state.settings.startDate)).forEach(o => {
+      const ign = ignorer(state);
+      allOccurrences(state, date).filter(o => ord(o.date) >= ord(state.settings.startDate) && !ign(o, 'saldos')).forEach(o => {
         if (o.kind === 'transfer') { add(o.accountId, -o.cents); add(o.toAccountId, o.cents); }
         else add(o.accountId, SIGN[o.kind] * o.cents);
       });
@@ -695,7 +713,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
   'use strict';
   const TABS = {
     movimentacoes: ['id', 'tipo', 'descricao', 'valor', 'data', 'tags', 'tag_ids', 'cartao_id', 'economia_id', 'repeticao', 'frequencia', 'vezes', 'assinatura', 'ate_indice', 'excecoes', 'criado_em', 'conta_id', 'conta_destino_id', 'dividir_com', 'dividir_pct', 'acerto_de', 'comprovante', 'id_importacao'],
-    tags: ['id', 'nome', 'cor'],
+    tags: ['id', 'nome', 'cor', 'ignorar_em'],
     cartoes: ['id', 'nome', 'dia_fechamento', 'dia_vencimento', 'cor', 'regra_fechamento'],
     contas: ['id', 'nome', 'tipo'],
     orcamentos: ['tag_id', 'tag', 'limite_mensal'],
@@ -719,7 +737,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       t.rec.type === 'repeat' ? (t.rec.freq || 'monthly') : '', t.rec.n || (t.rec.type === 'repeat' ? 0 : ''), t.sub ? 'sim' : '',
       t.until == null ? '' : t.until, t.ex && Object.keys(t.ex).length ? JSON.stringify(t.ex) : '', iso(t.createdAt),
       t.accountId || '', t.toAccountId || '', t.split ? t.split.who : '', t.split ? t.split.pct : '', t.settleWith || '', t.receipt || '', t.ext || '']));
-    out.tags = [TABS.tags].concat((S.tags || []).map(t => [t.id, t.name, t.color]));
+    out.tags = [TABS.tags].concat((S.tags || []).map(t => [t.id, t.name, t.color, (t.ignore || []).join(',')]));
     out.cartoes = [TABS.cartoes].concat((S.cards || []).map(c => [c.id, c.name, c.closingDay, c.dueDay, c.color || '', c.closingRule === 'current' ? 'atual' : 'proxima']));
     out.contas = [TABS.contas].concat((S.accounts || []).map(a => [a.id, a.name, a.type || '']));
     out.orcamentos = [TABS.orcamentos].concat(Object.entries(S.budgets || {}).filter(([, v]) => v > 0).map(([k, v]) => [k, tagName(k), reais(v)]));
@@ -746,7 +764,7 @@ body.full .top,body.full .nav,body.full #banners{display:none}
       settings: { startDate: String(cfg.inicio_controle || ''), startBalance: cents(cfg.saldo_inicial || 0), dailyForecast: cents(cfg.previsao_diario || 0), useForecast: cfg.usar_previsao !== 'não', savingsIdealPct: Number(cfg.economizado_ideal_pct) || 10, theme: cfg.tema || 'light', reminder: json(cfg.lembrete), demo: false, netWorthGoal: cents(cfg.meta_patrimonio || 0), autoBackup: cfg.backup_semanal !== 'não' },
       profile: { name: String(cfg.nome || '') }, fa: json(cfg.respostas_previsao), onboarded: cfg.cadastro_feito === 'sim', tourDone: cfg.tour_visto === 'sim', diagnosis: json(cfg.diagnostico),
       updatedAt: String(cfg.atualizado_em || ''),
-      tags: rows('tags').map(r => ({ id: String(r.id), name: String(r.nome), color: String(r.cor || '#e9ecef') })),
+      tags: rows('tags').map(r => { const t = { id: String(r.id), name: String(r.nome), color: String(r.cor || '#e9ecef') }; const ig = String(r.ignorar_em || '').split(',').map(x => x.trim()).filter(Boolean); if (ig.length) t.ignore = ig; return t; }),
       cards: rows('cartoes').map(r => ({ id: String(r.id), name: String(r.nome), closingDay: Number(r.dia_fechamento) || 1, dueDay: Number(r.dia_vencimento) || 10, color: String(r.cor || '#7950f2'), ...(r.regra_fechamento === 'atual' ? { closingRule: 'current' } : {}) })),
       accounts: rows('contas').map(r => ({ id: String(r.id), name: String(r.nome), type: String(r.tipo || '') })),
       budgets: Object.fromEntries(rows('orcamentos').map(r => [String(r.tag_id), cents(r.limite_mensal)]).filter(([, v]) => v > 0)),
@@ -1050,14 +1068,17 @@ function vTags() {
   if (!S.tags.length) return head + `<div class="emp"><i aria-hidden="true"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 5h8l4 7-4 7H9"/><path d="M3 13h6M6 10v6M9 5v4"/></svg></i><span>sem tags por aqui. toque no botão acima para criar.</span></div>`;
   const BS = Object.fromEntries(C.budgetStatus(S, ui.mk, today()).map(x => [x.tagId, x]));
   const bline = t => { const x = BS[t.id]; if (!x) return ''; return `<span class="sub">${brl(x.spent)} de ${brl(x.limit)} · ${x.left >= 0 ? 'resta ' + brl(x.left) : 'passou ' + brl(-x.left)}${x.pace && ui.mk === C.monthKey(today()) && x.pace > x.limit && x.level === 'ok' ? ' · no ritmo atual passa do limite' : ''}</span><span class="bar bud ${x.level}" style="width:100%;max-width:260px;margin-top:5px"><i style="width:${Math.min(100, x.pct)}%"></i></span>`; };
-  return head + `${Object.keys(BS).length ? `<p class="note" style="padding-top:8px">Limites do mês pela data da compra (no cartão, conta quando você comprou). Defina o limite editando a tag.</p>` : ''}<ul class="list">${rows.map(t => `<li><button class="li" data-tag="${t.id}"><span class="tag" style="background:${esc(t.color)}"></span><span class="grow"><span class="t" style="font-weight:600">${esc(t.name)}</span>${ui.tagEdit ? '<span class="sub">toque para editar</span>' : ''}${bline(t)}</span><span class="num" style="font-size:19px">${brl(t.total)}</span></button></li>`).join('') || '<li class="empty">Nenhuma tag com esse nome.</li>'}</ul>`;
+  return head + `${Object.keys(BS).length ? `<p class="note" style="padding-top:8px">Limites do mês pela data da compra (no cartão, conta quando você comprou). Defina o limite editando a tag.</p>` : ''}<ul class="list">${rows.map(t => `<li><button class="li" data-tag="${t.id}"><span class="tag" style="background:${esc(t.color)}"></span><span class="grow"><span class="t" style="font-weight:600">${esc(t.name)}</span>${ui.tagEdit ? '<span class="sub">toque para editar</span>' : ''}${(t.ignore || []).length ? `<span class="sub">ignorada em: ${t.ignore.map(k => ({ saldos: 'saldos', performance: 'performance', economizado: 'economizado', custo: 'custo de vida', diario: 'diário médio' })[k]).join(', ')}</span>` : ''}${bline(t)}</span><span class="num" style="font-size:19px">${brl(t.total)}</span></button></li>`).join('') || '<li class="empty">Nenhuma tag com esse nome.</li>'}</ul>`;
 }
 
 function tagForm(id) {
   const t = id ? tagOf(id) : { name: '', color: TAGC[0] };
   openSheet(id ? 'editar tag' : 'nova tag', `<form class="fm" id="tagF"><label>nome<input name="name" required maxlength="40" value="${esc(t.name)}" placeholder="ex.: mercado"></label>
   <label>limite por mês (opcional)<input name="limit" inputmode="decimal" placeholder="ex.: 800,00" value="${id && S.budgets && S.budgets[id] ? (S.budgets[id] / 100).toFixed(2).replace('.', ',') : ''}"></label>
-  <div><span class="meta" style="padding:0">cor</span><div class="sw" role="group" aria-label="Cor da tag">${TAGC.map(c => `<button type="button" data-sw="${c}" aria-pressed="${c === t.color}" style="background:${c}" aria-label="cor ${c}"></button>`).join('')}</div></div><p class="err" id="fErr" aria-live="polite"></p></form>
+  <div><span class="meta" style="padding:0">cor</span><div class="sw" role="group" aria-label="Cor da tag">${TAGC.map(c => `<button type="button" data-sw="${c}" aria-pressed="${c === t.color}" style="background:${c}" aria-label="cor ${c}"></button>`).join('')}</div></div>
+  <details class="adv"${(t.ignore || []).length ? ' open' : ''}><summary><span class="t">configurações avançadas</span><span class="sub">defina em quais partes do app as movimentações com essa tag serão calculadas</span></summary>
+  ${[['saldos', 'saldos'], ['performance', 'performance'], ['economizado', 'economizado'], ['custo', 'custo de vida'], ['diario', 'diário médio']].map(([k, l]) => { const ig = (t.ignore || []).includes(k); return `<div class="seg2"><span>${l}</span><div class="seg" role="radiogroup" aria-label="${l}"><label><input type="radio" name="ig_${k}" value="1"${ig ? ' checked' : ''}><span>ignorar</span></label><label><input type="radio" name="ig_${k}" value="0"${ig ? '' : ' checked'}><span>calcular</span></label></div></div>`; }).join('')}
+  </details><p class="err" id="fErr" aria-live="polite"></p></form>
   <div class="act"><button class="pri" data-act="tagSave" data-id="${id || ''}">salvar</button>${id ? `<button class="sec2 del" data-act="tagDel" data-id="${id}">excluir</button>` : ''}</div>`);
   ui.swColor = t.color;
 }
@@ -1690,7 +1711,8 @@ document.addEventListener('click', ev => {
   if (d.tour) return tourAction(d.tour);
   if (d.col) { ui.col = d.col; closeSheet(); return render(); }
   if (d.daynum) { if (ui.lpFired) { ui.lpFired = false; return; } const ds = d.daynum; if (S.checked[ds]) delete S.checked[ds]; else S.checked[ds] = true; markDirty(); save(); haptic(12); if (document.querySelector('.remind')) { render(); return; } const cell = document.querySelector(`[data-daynum="${ds}"]`); if (cell) { cell.classList.toggle('ok', !!S.checked[ds]); cell.classList.add('pop'); setTimeout(() => cell.classList.remove('pop'), 400); cell.setAttribute('aria-pressed', !!S.checked[ds]); } else render(); return; }
-  if (d.gomk || (b.tagName === 'TR' && d.mk)) { ev.preventDefault(); ui.mk = d.gomk || d.mk; location.hash = '#saldos'; render(); return; }
+  if (d.gomk) { ev.preventDefault(); ui.mk = d.gomk; ui.q = ''; ui.qAll = false; renderTop(); allSheet(); return; }
+  if (b.tagName === 'TR' && d.mk) { ev.preventDefault(); ui.mk = d.mk; location.hash = '#saldos'; render(); return; }
   if (d.day && ui.lpFired) { ui.lpFired = false; return; }
   if (d.day) return daySheet(d.day);
   if (d.occ) { const o = occIndex[d.occ]; if (o) openForm({ occ: o }); return; }
@@ -1764,7 +1786,7 @@ const ACTS = {
   tagNew: () => tagForm(null),
   tagNewFromForm: () => { readForm(); ui.pendingForm = { ...F, _wantTag: true }; tagForm(null); },
   tagSort: () => { ui.tagSort = ui.tagSort === 'valor' ? 'nome' : 'valor'; render(); toast('Ordenando por ' + ui.tagSort); },
-  tagSave: b => { const n = $('#tagF [name=name]').value.trim(); if (!n) return $('#fErr').textContent = 'Dê um nome à tag.'; const lr = $('#tagF [name=limit]').value.trim(), lim = lr ? C.parseMoney(lr) : 0; if (Number.isNaN(lim) || lim < 0) return $('#fErr').textContent = 'Limite inválido.'; ui.tagLimit = lim; if (S.tags.some(t => t.name.toLowerCase() === n.toLowerCase() && t.id !== b.dataset.id)) return $('#fErr').textContent = 'Já existe uma tag com esse nome.'; S.budgets = S.budgets || {}; if (b.dataset.id) { Object.assign(tagOf(b.dataset.id), { name: n, color: ui.swColor }); if (lim) S.budgets[b.dataset.id] = lim; else delete S.budgets[b.dataset.id]; } else { const id = C.uid(); S.tags.push({ id, name: n, color: ui.swColor }); if (lim) S.budgets[id] = lim; if (ui.pendingForm && ui.pendingForm._wantTag) { F = ui.pendingForm; F.tagIds = [...F.tagIds, id]; ui.pendingForm = null; save(); renderTop(); return renderForm(); } } closeSheet(); commit('Tag salva.'); },
+  tagSave: b => { const n = $('#tagF [name=name]').value.trim(); if (!n) return $('#fErr').textContent = 'Dê um nome à tag.'; const lr = $('#tagF [name=limit]').value.trim(), lim = lr ? C.parseMoney(lr) : 0; if (Number.isNaN(lim) || lim < 0) return $('#fErr').textContent = 'Limite inválido.'; ui.tagLimit = lim; if (S.tags.some(t => t.name.toLowerCase() === n.toLowerCase() && t.id !== b.dataset.id)) return $('#fErr').textContent = 'Já existe uma tag com esse nome.'; const ig = ['saldos', 'performance', 'economizado', 'custo', 'diario'].filter(k => { const r = $(`#tagF [name=ig_${k}]:checked`); return r && r.value === '1'; }); const setIg = tg => { if (ig.length) tg.ignore = ig; else delete tg.ignore; }; S.budgets = S.budgets || {}; if (b.dataset.id) { Object.assign(tagOf(b.dataset.id), { name: n, color: ui.swColor }); setIg(tagOf(b.dataset.id)); if (lim) S.budgets[b.dataset.id] = lim; else delete S.budgets[b.dataset.id]; } else { const id = C.uid(); const nt = { id, name: n, color: ui.swColor }; setIg(nt); S.tags.push(nt); if (lim) S.budgets[id] = lim; if (ui.pendingForm && ui.pendingForm._wantTag) { F = ui.pendingForm; F.tagIds = [...F.tagIds, id]; ui.pendingForm = null; save(); renderTop(); return renderForm(); } } closeSheet(); commit('Tag salva.'); },
   tagDel: b => { snap(); const id = b.dataset.id, used = S.txs.filter(t => (t.tagIds || []).includes(id)).length; S.tags = S.tags.filter(t => t.id !== id); if (S.budgets) delete S.budgets[id]; S.txs.forEach(t => { t.tagIds = (t.tagIds || []).filter(x => x !== id); Object.values(t.ex || {}).forEach(e => { if (e.tagIds) e.tagIds = e.tagIds.filter(x => x !== id); }); }); closeSheet(); commit(); undoable(used ? `Tag excluída (${used} sem tag).` : 'Tag excluída.'); },
   cardNew: () => { if (F) ui.pendingForm = { ...F, _wantCard: true }; cardForm(null); },
   cardEdit: b => cardForm(b.dataset.id),
